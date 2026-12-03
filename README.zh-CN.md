@@ -28,11 +28,11 @@ ModDeck 专职在磁盘与配置层面管理游戏 `Mods` 目录：`DISABLED_` �
    - 从 v2.x 免安装版升级时会自动无损沿用 `%APPDATA%\ModDeck\`，并在发现旧版 Electron 缓存/废旧文件时提供一键规范清理入口（位于启动横幅或「设置 -> 存储与备份」）。
 4. 首次进入 **设置 -> 路径** 配置游戏 `Mods` / XXMI 根目录及可选启动器路径（支持自动探测与手动选取）：
 
-   ![游戏与目录路径配置](docs/ModDeck.Paths.png)
+   ![游戏与目录路径配置](docs/ModDeck.Paths.cn.png)
 
 5. 可选 **远端角色词库同步**：在 **设置 -> 导入** 配置词库 JSON 地址或镜像源，一键更新各游戏中英文官方译名、别名与拼音：
 
-   ![角色库远端同步设置](docs/ModDeck.ModCharacterDictionarySet.png)
+   ![角色库远端同步设置](docs/ModDeck.ModCharacterDictionarySet.cn.png)
 
 若从 v2（Electron 版）升级，请参阅 [docs/MIGRATION_V2_TO_V3.zh-CN.md](docs/MIGRATION_V2_TO_V3.zh-CN.md)：`%APPDATA%\ModDeck\` 下原有设置、预设、方案与封面可直接无损继承。
 
@@ -48,7 +48,7 @@ ModDeck 专职在磁盘与配置层面管理游戏 `Mods` 目录：`DISABLED_` �
 - **拖拽排序与封面裁切**：支持分类与 Mod 本地排序与 1:1 `.preview.png` 裁切编辑。
 - **原生文件系统监听**：自动感知外部新增、删除、回收站恢复与 `d3dx_user.ini` 游戏内写盘刷新界面。
 
-![Mod 库主界面](docs/ModDeck.ModLibrary.png)
+![Mod 库主界面](docs/ModDeck.ModLibrary.cn.png)
 
 ### 2. 批量智能导入与升级目标手选
 
@@ -66,14 +66,14 @@ ModDeck 专职在磁盘与配置层面管理游戏 `Mods` 目录：`DISABLED_` �
 - **实机同步与异步 `F10 并保存`**：实时展示 `d3dx_user.ini` 最近写盘时间与游戏运行状态，支持触发 F10 并轮询写盘完成后自动查重落盘（含 `pending-queue`、`f10-timeout`、`unsynced-game-running` 判据）。
 - **变量捕获过滤**：支持在设置页配置精确名称 / 通配符 / 正则忽略规则，以及读取 Mod 目录内 `.moddeck-ignore`。
 
-![Mod 详情与变体预设](docs/ModDeck.ModDetials.png)
+![Mod 详情与变体预设](docs/ModDeck.ModDetials.cn.png)
 
 ### 4. 全角色池双分池搭配方案
 
 - **角色池与功能/UI 池隔离**：按游戏拆分保存独立方案文件（`presets/<gameId>/roster-presets.json`），自动分为「角色预设」与「功能 / UI / 世界其他」双池管理，避免全局 UI Mod 干扰角色皮肤配置。
 - **独立单选/多选与防重校验**：支持按分类独立切换单选（互斥）/ 多选（共存）、分池一键开关、未保存实机改动拦截以及方案指纹去重。
 
-![全角色池方案工作台](docs/ModDeck.ModsPersetPool.png)
+![全角色池方案工作台](docs/ModDeck.ModsPersetPool.cn.png)
 
 ### 5. 游戏内快捷悬浮窗、热键侧栏与原生按键
 
@@ -81,7 +81,7 @@ ModDeck 专职在磁盘与配置层面管理游戏 `Mods` 目录：`DISABLED_` �
 - **紧邻副窗 `overlay-detail`**：点击浮窗内任意 Mod 自动在主浮窗左/右侧展开预设与热键侧栏；支持 `.ini` 内 `key`/`back` 提取与标点键（`,` / `.` / `/` 等）及 `no_modifiers` 发送，并对 `type = hold`、纯修饰键（如 `CTRL ALT`）和鼠标交互键（`VK_LBUTTON`）显示轻量标签与提示，防止误点报错或卡键。
 - **内置 Rust 原生输入驱动与启动器联动**：通过 Win32 `SendInput` 直接向游戏前台发送按键扫描码（不再依赖外部辅助 EXE）；支持拉起 `XXMI Launcher.exe --nogui --xxmi <CODE>`、自定义 Loader、官方启动器（含带引号参数与 `ShellExecuteW` UAC 提权回退）。
 
-![游戏内快捷操作台](docs/ModDeck.Quick.png)
+![游戏内快捷操作台](docs/ModDeck.Quick.cn.png)
 
 ### 6. 分享导入导出、环境规则、冲突审计与备份迁移
 
