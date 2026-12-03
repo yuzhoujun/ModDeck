@@ -3727,6 +3727,9 @@ fn apply_character_meta_patch(existing: CharacterMeta, patch: &Value) -> Charact
     if let Some(v) = obj.get("kind") {
         next.kind = v.as_str().map(str::to_string);
     }
+    if let Some(v) = obj.get("selectMode") {
+        next.select_mode = v.as_str().map(str::to_string);
+    }
     if let Some(v) = obj.get("hidden") {
         next.hidden = v.as_bool();
     }

@@ -142,6 +142,7 @@ export interface CharacterMeta {
   hidden?: boolean
   note?: string
   kind?: CharacterKind
+  selectMode?: 'single' | 'multi'
 }
 
 export interface MetadataStore {
@@ -164,6 +165,7 @@ export interface CharacterInfo {
   known: boolean
   order: number
   kind: CharacterKind
+  selectMode?: 'single' | 'multi'
 }
 
 export interface ModInfo {

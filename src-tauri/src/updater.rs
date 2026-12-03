@@ -496,11 +496,8 @@ fn build_tag_check_result(
     }
 }
 
-pub fn should_allow_prereleases(current_version: &str, include_prereleases: bool) -> bool {
+pub fn should_allow_prereleases(_current_version: &str, include_prereleases: bool) -> bool {
     include_prereleases
-        || parse_semver(current_version)
-            .and_then(|v| v.pre)
-            .is_some()
 }
 
 pub fn check_for_updates(
@@ -1097,11 +1094,11 @@ mod tests {
     }
 
     #[test]
-    fn prerelease_channel_policy_respects_flag_and_running_prerelease() {
+    fn prerelease_channel_policy_strictly_follows_user_toggle() {
         assert!(!should_allow_prereleases("3.2.0", false));
         assert!(should_allow_prereleases("3.2.0", true));
-        assert!(should_allow_prereleases("3.2.0-alpha.3", false));
-        assert!(should_allow_prereleases("3.2.0-alpha.3", true));
+        assert!(!should_allow_prereleases("3.2.0-alpha.4", false));
+        assert!(should_allow_prereleases("3.2.0-alpha.4", true));
     }
 
     #[test]

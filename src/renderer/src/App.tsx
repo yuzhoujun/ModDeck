@@ -892,9 +892,18 @@ export default function App() {
   }
 
   async function changeModSelectMode(value: UiSettings['modSelectMode']) {
+    if (!snapshot || !selected) return
     try {
-      const next = await window.moddeck.saveSettings({ ui: { modSelectMode: value } })
-      setBoot((current) => (current ? { ...current, settings: next } : current))
+      const snap = await window.moddeck.updateCharacterMeta(
+        snapshot.game.id,
+        selected.folder,
+        { selectMode: value }
+      )
+      if (snap) {
+        setSnapshot(snap)
+        const updated = snap.characters.find((entry) => entry.folder === selected.folder) ?? null
+        if (updated) setSelected(updated)
+      }
     } catch (error) {
       notify(errorMessage(error), 'err')
     }
@@ -1397,7 +1406,7 @@ export default function App() {
             onSort={changeModSort}
             onBack={() => setView('library')}
             onToggle={toggleMod}
-            selectMode={boot.settings.ui.modSelectMode}
+            selectMode={selected.selectMode ?? boot.settings.ui.modSelectMode}
             onSelectMode={changeModSelectMode}
             onSetMods={setModsEnabled}
             onOpen={openModFolder}

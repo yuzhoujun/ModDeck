@@ -216,6 +216,8 @@ pub struct CharacterMeta {
     pub note: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub select_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -245,6 +247,8 @@ pub struct CharacterInfo {
     pub known: bool,
     pub order: usize,
     pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub select_mode: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

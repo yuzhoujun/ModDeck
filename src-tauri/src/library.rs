@@ -519,6 +519,14 @@ pub fn build_snapshot(
                 roster_cache.as_ref(),
             );
 
+            let select_mode = meta
+                .and_then(|m| m.select_mode.as_deref())
+                .and_then(|m| match m.trim() {
+                    "single" => Some("single".to_string()),
+                    "multi" => Some("multi".to_string()),
+                    _ => None,
+                });
+
             characters.push(CharacterInfo {
                 folder,
                 display_name,
@@ -532,6 +540,7 @@ pub fn build_snapshot(
                 known,
                 order,
                 kind,
+                select_mode,
             });
         }
     }
@@ -1269,6 +1278,7 @@ pub fn create_character_dir(
             "character" => Some("character".to_string()),
             _ => None,
         }),
+        select_mode: None,
     };
     crate::metadata::set_character_meta(metadata, game_id, raw_folder, meta);
 

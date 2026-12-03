@@ -25,7 +25,6 @@ export function OverlayApp() {
   const [mods, setMods] = useState<ModInfo[]>([])
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<CharacterFilter>('all')
-  const [selectMode, setSelectMode] = useState<'single' | 'multi'>('multi')
   const [recent, setRecent] = useState<RecentMod[]>([])
   const [pinned, setPinned] = useState(true)
   const [loading, setLoading] = useState(true)
@@ -81,7 +80,6 @@ export function OverlayApp() {
           setPendingCount(data.pendingPresetCount)
         }
         setSnapshot(data.snapshot)
-        setSelectMode(data.settings.ui.modSelectMode)
         setFilter(data.settings.ui.characterFilter)
         setPinned(data.settings.ui.overlayPinned)
         if (data.settings.ui.overlayHotkey) setOverlayHotkey(data.settings.ui.overlayHotkey)
@@ -159,7 +157,6 @@ export function OverlayApp() {
             setPendingCount(data.pendingPresetCount)
           }
           setSnapshot(data.snapshot)
-          setSelectMode(data.settings.ui.modSelectMode)
           setFilter(data.settings.ui.characterFilter)
           setPinned(data.settings.ui.overlayPinned)
           setRecent(data.settings.recentMods)
@@ -211,6 +208,8 @@ export function OverlayApp() {
     return true
   })
   const current = characters.find((character) => character.folder === selected) ?? null
+  const selectMode: 'single' | 'multi' =
+    current?.selectMode ?? boot?.settings.ui.modSelectMode ?? 'multi'
   async function applyPreset(preset: RosterPreset) {
     if (!snapshot) return
     try {
@@ -378,8 +377,17 @@ export function OverlayApp() {
   }
 
   async function changeSelectMode(value: 'single' | 'multi') {
-    setSelectMode(value)
-    void window.moddeck.saveSettings({ ui: { modSelectMode: value } })
+    if (!snapshot || !selected) return
+    try {
+      const snap = await window.moddeck.updateCharacterMeta(snapshot.game.id, selected, {
+        selectMode: value
+      })
+      if (snap) {
+        setSnapshot(snap)
+      }
+    } catch (err) {
+      setError(errorMessage(err))
+    }
   }
 
   return (
@@ -460,12 +468,16 @@ export function OverlayApp() {
         <div className="segmented compact">
           <button
             className={selectMode === 'single' ? 'active' : ''}
+            disabled={!selected}
+            title={t('character.singleModTooltip')}
             onClick={() => void changeSelectMode('single')}
           >
             {t('preset.single')}
           </button>
           <button
             className={selectMode === 'multi' ? 'active' : ''}
+            disabled={!selected}
+            title={t('character.multiModTooltip')}
             onClick={() => void changeSelectMode('multi')}
           >
             {t('preset.multi')}

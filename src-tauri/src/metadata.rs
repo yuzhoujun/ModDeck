@@ -99,6 +99,14 @@ fn sanitize_meta(meta: CharacterMeta) -> Option<CharacterMeta> {
             "utility" => Some("utility".to_string()),
             _ => None,
         });
+    let select_mode = meta
+        .select_mode
+        .as_deref()
+        .and_then(|m| match m.trim() {
+            "single" => Some("single".to_string()),
+            "multi" => Some("multi".to_string()),
+            _ => None,
+        });
 
     let mut seen_aliases = HashSet::new();
     let aliases: Vec<String> = meta
@@ -123,7 +131,8 @@ fn sanitize_meta(meta: CharacterMeta) -> Option<CharacterMeta> {
         && meta.order.is_none()
         && hidden.is_none()
         && note.is_none()
-        && kind.is_none();
+        && kind.is_none()
+        && select_mode.is_none();
 
     if is_empty {
         return None;
@@ -138,6 +147,7 @@ fn sanitize_meta(meta: CharacterMeta) -> Option<CharacterMeta> {
         hidden,
         note,
         kind,
+        select_mode,
     })
 }
 
@@ -356,5 +366,49 @@ mod tests {
         assert!(!saved.exists());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stores_and_sanitizes_per_category_select_mode_independently() {
+        let mut store = MetadataStore::default();
+        set_character_meta(
+            &mut store,
+            "endfield",
+            "Perlica",
+            CharacterMeta {
+                select_mode: Some("single".to_string()),
+                ..Default::default()
+            },
+        );
+        set_character_meta(
+            &mut store,
+            "endfield",
+            "Endmin",
+            CharacterMeta {
+                select_mode: Some("multi".to_string()),
+                ..Default::default()
+            },
+        );
+        set_character_meta(
+            &mut store,
+            "endfield",
+            "Invalid",
+            CharacterMeta {
+                select_mode: Some("invalid".to_string()),
+                ..Default::default()
+            },
+        );
+
+        assert_eq!(
+            get_character_meta(&store, "endfield", "Perlica")
+                .and_then(|m| m.select_mode.as_deref()),
+            Some("single")
+        );
+        assert_eq!(
+            get_character_meta(&store, "endfield", "Endmin")
+                .and_then(|m| m.select_mode.as_deref()),
+            Some("multi")
+        );
+        assert!(get_character_meta(&store, "endfield", "Invalid").is_none());
     }
 }

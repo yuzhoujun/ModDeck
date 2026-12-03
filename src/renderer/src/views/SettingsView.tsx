@@ -2280,22 +2280,31 @@ export function SettingsView({
                     ? t('settings.about.installingUpdateBtn')
                     : t('settings.about.installUpdateBtn')}
                 </button>
-              ) : updateResult?.ok && !updateResult.hasUpdate && (updateResult.mirroredAssetUrl || updateResult.assetUrl) ? (
-                <button
-                  type="button"
-                  className="btn ghost"
-                  disabled={installingUpdate || checkingUpdate}
-                  title={t('settings.about.reinstallTooltip', {
-                    version: updateResult.latestVersion || updateResult.currentVersion
-                  })}
-                  onClick={() => void handleInstallUpdate()}
-                >
-                  <Icon name="download" size={15} />
-                  {installingUpdate
-                    ? t('settings.about.installingUpdateBtn')
-                    : t('settings.about.reinstallBtn')}
-                </button>
-              ) : null}
+              ) : updateResult?.ok && !updateResult.hasUpdate && (updateResult.mirroredAssetUrl || updateResult.assetUrl) ? (() => {
+                const targetVersion = updateResult.latestVersion || updateResult.currentVersion
+                const isReinstallStableFromDev = Boolean(
+                  updateResult.latestVersion &&
+                    updateResult.latestVersion !== updateResult.currentVersion
+                )
+                return (
+                  <button
+                    type="button"
+                    className="btn ghost"
+                    disabled={installingUpdate || checkingUpdate}
+                    title={t('settings.about.reinstallTooltip', {
+                      version: targetVersion
+                    })}
+                    onClick={() => void handleInstallUpdate()}
+                  >
+                    <Icon name="download" size={15} />
+                    {installingUpdate
+                      ? t('settings.about.installingUpdateBtn')
+                      : isReinstallStableFromDev
+                        ? t('settings.about.reinstallStableBtn', { version: targetVersion })
+                        : t('settings.about.reinstallBtnVersion', { version: targetVersion })}
+                  </button>
+                )
+              })() : null}
               {updateResult?.releaseUrl ? (
                 <button
                   type="button"
