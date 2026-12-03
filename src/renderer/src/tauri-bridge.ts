@@ -218,6 +218,8 @@ export function ensureTauriBridge(): void {
       invoke<ToggleResult>('delete_mods', { gameId, characterFolder, modFolders }),
     openModFolder: (gameId, characterFolder, modFolder) =>
       invoke('open_mod_folder', { gameId, characterFolder, modFolder }),
+    openModIniFile: (gameId, characterFolder, modFolder, relativeFile) =>
+      invoke('open_mod_ini_file', { gameId, characterFolder, modFolder, relativeFile }),
     openCharacterFolder: (gameId, characterFolder) =>
       invoke('open_character_folder', { gameId, characterFolder }),
     openPath: (kind, gameId) => invoke('open_path', { kind, gameId }),
@@ -276,6 +278,8 @@ export function ensureTauriBridge(): void {
     getD3dxAutoSaveInterval: (gameId) => invoke<number>('get_d3dx_auto_save_interval', { gameId }),
     setD3dxAutoSaveInterval: (gameId, interval) =>
       invoke<ToggleResult>('set_d3dx_auto_save_interval', { gameId, interval }),
+    setD3dxAutoSaveIntervalAll: (interval) =>
+      invoke('set_d3dx_auto_save_interval_all', { interval }),
     getD3dxSyncStatus: (gameId) => invoke<D3dxSyncStatus>('get_d3dx_sync_status', { gameId }),
     analyzeModIni: (gameId, characterFolder, modFolder) =>
       invoke<ModStaticAnalysis>('analyze_mod_ini', { gameId, characterFolder, modFolder }),

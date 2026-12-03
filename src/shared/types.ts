@@ -34,7 +34,7 @@ export interface UiSettings {
   sortCharacters: 'custom' | 'name' | 'count'
   sortMods: 'name' | 'recent' | 'enabled' | 'custom'
   showHidden: boolean
-  characterFilter: 'all' | 'withMods' | 'empty' | 'characters' | 'utility'
+  characterFilter: 'all' | 'withMods' | 'empty' | 'characters' | 'utility' | 'conflicts'
   overlayHotkey: string
   reloadHotkey: string
   overlayPinned: boolean
@@ -90,6 +90,16 @@ export interface EnvironmentCheck {
   detail?: string
   shaderCache?: EnvironmentShaderCacheInfo
   shaderFixes?: EnvironmentShaderFixesInfo
+  autoSaveInterval?: number
+  reloadConfigKey?: string
+  reloadConfigDisplay?: string
+}
+
+export interface SyncAutoSaveIntervalResult {
+  ok: boolean
+  updatedCount: number
+  skippedCount: number
+  error?: string
 }
 
 export interface ClearShaderCacheResult {
@@ -170,6 +180,8 @@ export interface ModHotkey {
   key: string
   keyType?: string
   hintKind?: 'hold' | 'mouse' | 'modifier-hold'
+  sourceFile?: string
+  line?: number
 }
 
 export interface CreateCharacterInput {
@@ -457,17 +469,35 @@ export interface ConflictAuditModLocation {
   line: number
   section?: string
   snippet?: string
+  unguarded?: boolean
 }
 
 export interface GameConflictAuditItem {
   id: string
   severity: ConflictSeverity
   category: AuditRuleCategory
+  scope?: 'intra' | 'cross' | 'env'
+  hotkey?: string
   message: string
   detail?: string
   hash?: string
   filterIndex?: string
   locations: ConflictAuditModLocation[]
+}
+
+export interface CharacterConflictSummary {
+  borderSeverity?: 'high' | 'warning'
+  intraRenderHighCount: number
+  intraRenderWarnCount: number
+  crossRenderSeverity?: 'high' | 'warning'
+  crossRenderHighCount: number
+  crossRenderWarnCount: number
+  crossRenderSamples: string[]
+  hotkeyScope?: 'intra' | 'cross'
+  intraHotkeyCount: number
+  crossHotkeyCount: number
+  hotkeyKeys: string[]
+  hasAny: boolean
 }
 
 export interface GameConflictAuditReport {

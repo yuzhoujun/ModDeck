@@ -34,8 +34,8 @@ use models::{
     MetadataStore, ModDetails, ModInfo, ModStaticAnalysis, ModVariantPreset, OnlyConfiguredResult,
     PruneBackupsResult, RosterPreset, RosterSchemeImportInspection, RosterSyncResult,
     RosterSyncStatus, SaveModPresetOptions, SaveModPresetResult, SaveRosterPresetInput, Settings,
-    SimpleResult, StateChangedEvent, StorageOverview, ToggleResult, ToggleVisibilityResult,
-    UpdateCheckResult, UpdateInstallResult,
+    SimpleResult, StateChangedEvent, StorageOverview, SyncAutoSaveIntervalResult, ToggleResult,
+    ToggleVisibilityResult, UpdateCheckResult, UpdateInstallResult,
 };
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::Deserialize;
@@ -728,17 +728,24 @@ fn reload_f10_for_game(app: &AppHandle, target_game_id: Option<&str>) -> SimpleR
             .map(str::to_string)
             .unwrap_or_else(|| guard.settings.active_game_id.clone());
         let hints = exe_hints_for_game(&guard.settings, &gid);
-        let reload_key = if guard.settings.ui.reload_hotkey.trim().is_empty() {
-            "F10".to_string()
-        } else {
-            guard.settings.ui.reload_hotkey.trim().to_string()
-        };
         let active_mods = guard
             .settings
             .games
             .get(&gid)
             .map(|g| g.mods_path.trim().to_string())
             .unwrap_or_default();
+        let detected_reload = if active_mods.is_empty() {
+            None
+        } else {
+            detect::read_d3dx_reload_config(Path::new(&active_mods))
+        };
+        let reload_key = if let Some(k) = detected_reload {
+            k
+        } else if guard.settings.ui.reload_hotkey.trim().is_empty() {
+            "F10".to_string()
+        } else {
+            guard.settings.ui.reload_hotkey.trim().to_string()
+        };
         let has_pending = guard.pending_queue.pending_count(Some(&gid)) > 0
             || (!active_mods.is_empty()
                 && presets::has_active_preset_bridge(Path::new(&active_mods)));
@@ -1082,6 +1089,148 @@ fn open_mod_folder(
         Err(e) => SimpleResult {
             ok: false,
             error: Some(e),
+        },
+    }
+}
+
+fn resolve_mod_ini_file_path(
+    mods_path: &Path,
+    character_folder: &str,
+    mod_folder: &str,
+    relative_file: &str,
+) -> Result<PathBuf, String> {
+    let trimmed_mod = mod_folder.trim();
+    if trimmed_mod.is_empty()
+        || trimmed_mod == "."
+        || trimmed_mod == ".."
+        || trimmed_mod.contains('/')
+        || trimmed_mod.contains('\\')
+    {
+        return Err("Invalid mod folder".into());
+    }
+
+    let mods_canon = fs::canonicalize(mods_path).map_err(|e| format!("Invalid mods root: {e}"))?;
+    let char_dir = if character_folder.trim().is_empty() {
+        mods_canon.clone()
+    } else {
+        resolve_character_dir(&mods_canon, character_folder)?
+    };
+    let mod_dir = fs::canonicalize(char_dir.join(trimmed_mod))
+        .map_err(|e| format!("Mod directory not found: {e}"))?;
+    if !mod_dir.starts_with(&mods_canon) || !mod_dir.is_dir() {
+        return Err("Invalid mod directory".into());
+    }
+
+    let clean_rel = relative_file.trim().replace('\\', "/");
+    if clean_rel.is_empty() || clean_rel.starts_with('/') || clean_rel.contains(':') {
+        return Err("Invalid INI relative path".into());
+    }
+    let mut joined = mod_dir.clone();
+    for seg in clean_rel.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return Err("Invalid INI relative path segment".into());
+        }
+        joined.push(seg);
+    }
+
+    let target = fs::canonicalize(&joined).map_err(|e| format!("INI file not found: {e}"))?;
+    if !target.starts_with(&mod_dir) || !target.is_file() {
+        return Err("INI file outside mod directory".into());
+    }
+    let is_ini = target
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.eq_ignore_ascii_case("ini"))
+        .unwrap_or(false);
+    if !is_ini {
+        return Err("Target file is not an .ini file".into());
+    }
+    Ok(target)
+}
+
+fn open_file_default(target: &Path) -> SimpleResult {
+    if !target.is_file() {
+        return SimpleResult {
+            ok: false,
+            error: Some("Target file does not exist".into()),
+        };
+    }
+    #[cfg(windows)]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows::core::PCWSTR;
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let op: Vec<u16> = OsStr::new("open\0").encode_wide().collect();
+        let wide_path: Vec<u16> = target
+            .as_os_str()
+            .encode_wide()
+            .chain(Some(0))
+            .collect();
+        let hinst = unsafe {
+            ShellExecuteW(
+                HWND::default(),
+                PCWSTR(op.as_ptr()),
+                PCWSTR(wide_path.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                SW_SHOWNORMAL,
+            )
+        };
+        if (hinst.0 as isize) <= 32 {
+            return SimpleResult {
+                ok: false,
+                error: Some("Failed to open file with default application".into()),
+            };
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = target;
+    }
+    SimpleResult {
+        ok: true,
+        error: None,
+    }
+}
+
+#[tauri::command]
+fn open_mod_ini_file(
+    state: State<'_, AppState>,
+    game_id: String,
+    character_folder: String,
+    mod_folder: String,
+    relative_file: String,
+) -> SimpleResult {
+    let mods_path = {
+        let guard = state.0.lock().expect("state lock");
+        let Some(gs) = guard.settings.games.get(&game_id) else {
+            return SimpleResult {
+                ok: false,
+                error: Some("Unknown game".into()),
+            };
+        };
+        gs.mods_path.trim().to_string()
+    };
+    if mods_path.is_empty() {
+        return SimpleResult {
+            ok: false,
+            error: Some("Mods directory is not configured".into()),
+        };
+    }
+    match resolve_mod_ini_file_path(
+        Path::new(&mods_path),
+        &character_folder,
+        &mod_folder,
+        &relative_file,
+    ) {
+        Ok(target) => open_file_default(&target),
+        Err(err) => SimpleResult {
+            ok: false,
+            error: Some(err),
         },
     }
 }
@@ -2772,6 +2921,50 @@ fn set_d3dx_auto_save_interval(
 }
 
 #[tauri::command]
+fn set_d3dx_auto_save_interval_all(
+    state: State<'_, AppState>,
+    interval: i64,
+) -> SyncAutoSaveIntervalResult {
+    let paths: Vec<String> = {
+        let guard = state.0.lock().expect("state lock");
+        guard
+            .settings
+            .games
+            .values()
+            .map(|g| g.mods_path.trim().to_string())
+            .filter(|p| !p.is_empty())
+            .collect()
+    };
+    let mut updated_count = 0usize;
+    let mut skipped_count = 0usize;
+    let mut first_error: Option<String> = None;
+
+    for mp in paths {
+        let mods_dir = Path::new(&mp);
+        if presets::find_d3dx_ini_path(mods_dir).is_none() {
+            skipped_count += 1;
+            continue;
+        }
+        let res = presets::set_d3dx_auto_save_interval(mods_dir, interval);
+        if res.ok {
+            updated_count += 1;
+        } else {
+            skipped_count += 1;
+            if first_error.is_none() {
+                first_error = res.error;
+            }
+        }
+    }
+
+    SyncAutoSaveIntervalResult {
+        ok: updated_count > 0 || first_error.is_none(),
+        updated_count,
+        skipped_count,
+        error: if updated_count == 0 { first_error } else { None },
+    }
+}
+
+#[tauri::command]
 fn get_d3dx_sync_status(state: State<'_, AppState>, game_id: String) -> D3dxSyncStatus {
     let guard = state.0.lock().expect("state lock");
     let mods_path = guard
@@ -4322,6 +4515,7 @@ pub fn run() {
             get_mod_details_cmd,
             open_character_folder,
             open_mod_folder,
+            open_mod_ini_file,
             open_path,
             open_external_url,
             reload_f10,
@@ -4382,6 +4576,7 @@ pub fn run() {
             export_conflict_audit_report,
             get_d3dx_auto_save_interval,
             set_d3dx_auto_save_interval,
+            set_d3dx_auto_save_interval_all,
             get_d3dx_sync_status,
             get_mod_presets,
             save_mod_preset,
@@ -4421,8 +4616,10 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{hotkey_conflict_eq, normalize_shortcut_for_tauri};
+    use super::{hotkey_conflict_eq, normalize_shortcut_for_tauri, resolve_mod_ini_file_path};
     use crate::models::UiSettings;
+    use std::fs;
+    use std::path::PathBuf;
 
     #[test]
     fn default_overlay_hotkey_normalizes_to_alt_backslash() {
@@ -4433,5 +4630,28 @@ mod tests {
             "alt+Backslash"
         );
         assert!(hotkey_conflict_eq(&ui.overlay_hotkey, "Alt+Backslash"));
+    }
+
+    #[test]
+    fn resolve_mod_ini_file_path_validates_nested_ini_and_blocks_traversal() {
+        let root = std::env::temp_dir().join(format!("moddeck-open-ini-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let mods_dir = root.join("Mods");
+        let mod_dir = mods_dir.join("Perlica").join("ModA");
+        let sub_dir = mod_dir.join("sub");
+        fs::create_dir_all(&sub_dir).unwrap();
+        let ini_path = sub_dir.join("merged.ini");
+        fs::write(&ini_path, "[KeySwap]\nkey = K\n").unwrap();
+        fs::write(mod_dir.join("tool.exe"), b"mz").unwrap();
+        fs::write(mods_dir.join("secret.ini"), "[Secret]\n").unwrap();
+
+        let resolved = resolve_mod_ini_file_path(&mods_dir, "Perlica", "ModA", "sub/merged.ini")
+            .expect("expected valid nested ini");
+        assert_eq!(resolved, fs::canonicalize(PathBuf::from(&ini_path)).unwrap());
+
+        assert!(resolve_mod_ini_file_path(&mods_dir, "Perlica", "ModA", "../../secret.ini").is_err());
+        assert!(resolve_mod_ini_file_path(&mods_dir, "Perlica", "ModA", "tool.exe").is_err());
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

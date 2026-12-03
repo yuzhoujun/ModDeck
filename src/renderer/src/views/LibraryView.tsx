@@ -1,5 +1,11 @@
 import { useMemo, useState } from 'react'
-import type { CharacterInfo, GameDef, GameSnapshot, UiSettings } from '../../../shared/types'
+import type {
+  CharacterConflictSummary,
+  CharacterInfo,
+  GameDef,
+  GameSnapshot,
+  UiSettings
+} from '../../../shared/types'
 import { isUtilityCategory } from '../../../shared/types'
 import { CharacterCard } from '../components/CharacterCard'
 import { Icon } from '../components/Icon'
@@ -55,8 +61,8 @@ export function LibraryView({
   onReorderCharacters: (folders: string[]) => void
   onAdd: () => void
   onOpenRosterPresets?: () => void
-  onOpenConflictAudit?: () => void
-  conflictByCharacter?: Record<string, 'high' | 'warning'>
+  onOpenConflictAudit?: (characterFolder?: string, category?: 'all' | 'render' | 'hotkeys') => void
+  conflictByCharacter?: Record<string, CharacterConflictSummary>
   globalConflictSeverity?: 'high' | 'warning' | null
   activeConflictCount?: number
   isConfiguredFilterActive?: boolean
@@ -75,6 +81,11 @@ export function LibraryView({
     return { charCount: chars, utilCount: utils }
   }, [snapshot.characters])
 
+  const conflictCategoryCount = useMemo(() => {
+    if (!conflictByCharacter) return 0
+    return snapshot.characters.filter((c) => conflictByCharacter[c.folder]?.hasAny).length
+  }, [snapshot.characters, conflictByCharacter])
+
   const characters = useMemo(() => {
     const value = query.trim().toLowerCase()
     return snapshot.characters.filter((character) => {
@@ -82,6 +93,7 @@ export function LibraryView({
       if (filter === 'empty' && character.modCount > 0) return false
       if (filter === 'characters' && isUtilityCategory(character)) return false
       if (filter === 'utility' && !isUtilityCategory(character)) return false
+      if (filter === 'conflicts' && !conflictByCharacter?.[character.folder]?.hasAny) return false
       if (!value) return true
       const localizedName = getLocaleCharacterName(character, effectiveLocale)
       const haystack = [
@@ -95,7 +107,7 @@ export function LibraryView({
         .toLowerCase()
       return haystack.includes(value)
     })
-  }, [filter, query, snapshot.characters, effectiveLocale])
+  }, [filter, query, snapshot.characters, effectiveLocale, conflictByCharacter])
 
   const visibleFolderSet = useMemo(
     () => new Set(characters.map((c) => c.folder)),
@@ -103,7 +115,9 @@ export function LibraryView({
   )
   const hiddenConflictCount = useMemo(() => {
     if (!conflictByCharacter) return 0
-    return Object.keys(conflictByCharacter).filter((folder) => !visibleFolderSet.has(folder)).length
+    return Object.entries(conflictByCharacter).filter(
+      ([folder, summary]) => summary.hasAny && !visibleFolderSet.has(folder)
+    ).length
   }, [conflictByCharacter, visibleFolderSet])
 
   function handleDrop(targetFolder: string) {
@@ -164,7 +178,7 @@ export function LibraryView({
           </button>
           <button
             className={`btn ghost${globalConflictSeverity ? ` has-conflict-${globalConflictSeverity}` : ''}`}
-            onClick={onOpenConflictAudit}
+            onClick={() => onOpenConflictAudit?.()}
             disabled={!snapshot.modsPathExists}
             title={t('audit.toolbarTooltip')}
           >
@@ -242,6 +256,7 @@ export function LibraryView({
               <option value="utility">{t('library.filterUtility', { count: utilCount })}</option>
               <option value="withMods">{t('library.filterWithMods')}</option>
               <option value="empty">{t('library.filterEmpty')}</option>
+              <option value="conflicts">{t('library.filterConflicts', { count: conflictCategoryCount })}</option>
             </select>
             <select
               className="select"
@@ -257,7 +272,7 @@ export function LibraryView({
               <button
                 type="button"
                 className="conflict-filter-hint-chip"
-                onClick={onOpenConflictAudit}
+                onClick={() => onOpenConflictAudit?.()}
               >
                 <span className={`conflict-dot inline sev-${globalConflictSeverity || 'warning'}`} />
                 {t('audit.hiddenCategoryConflicts', { count: hiddenConflictCount })}
@@ -286,7 +301,9 @@ export function LibraryView({
                         ? t('library.emptyWithModsTitle')
                         : filter === 'empty'
                           ? t('library.emptyNoModsTitle')
-                          : t('library.emptyFolderTitle')}
+                          : filter === 'conflicts'
+                            ? t('library.emptyConflictsTitle')
+                            : t('library.emptyFolderTitle')}
               </h2>
               <p className="muted">
                 {query ? t('library.emptySearchDesc') : t('library.emptyFilterDesc')}
@@ -299,8 +316,11 @@ export function LibraryView({
                   key={character.folder}
                   character={character}
                   accent={game.accent || '#10b981'}
-                  conflictSeverity={conflictByCharacter?.[character.folder]}
+                  conflict={conflictByCharacter?.[character.folder]}
                   onOpen={() => onOpenCharacter(character)}
+                  onOpenConflictAudit={(folder, category) =>
+                    onOpenConflictAudit?.(folder, category)
+                  }
                   draggable={sort === 'custom'}
                   dragging={dragFolder === character.folder}
                   onDragStart={(event) => {

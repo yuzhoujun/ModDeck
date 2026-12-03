@@ -1,13 +1,15 @@
-import type { DragEvent } from 'react'
-import type { CharacterInfo } from '../../../shared/types'
+import type { DragEvent, KeyboardEvent, MouseEvent } from 'react'
+import type { CharacterConflictSummary, CharacterInfo } from '../../../shared/types'
 import { initialOf } from '../utils'
 import { useI18n, getLocaleCharacterName } from '../i18n'
+import { Icon } from './Icon'
 
 export function CharacterCard({
   character,
   accent = '#10b981',
-  conflictSeverity,
+  conflict,
   onOpen,
+  onOpenConflictAudit,
   draggable = false,
   dragging = false,
   onDragStart,
@@ -17,28 +19,73 @@ export function CharacterCard({
 }: {
   character: CharacterInfo
   accent?: string
-  conflictSeverity?: 'high' | 'warning'
+  conflict?: CharacterConflictSummary
   onOpen: () => void
+  onOpenConflictAudit?: (characterFolder: string, category: 'render' | 'hotkeys') => void
   draggable?: boolean
   dragging?: boolean
-  onDragStart?: (event: DragEvent<HTMLButtonElement>) => void
-  onDragOver?: (event: DragEvent<HTMLButtonElement>) => void
-  onDrop?: (event: DragEvent<HTMLButtonElement>) => void
+  onDragStart?: (event: DragEvent<HTMLDivElement>) => void
+  onDragOver?: (event: DragEvent<HTMLDivElement>) => void
+  onDrop?: (event: DragEvent<HTMLDivElement>) => void
   onDragEnd?: () => void
 }) {
   const { t, effectiveLocale } = useI18n()
   const name = getLocaleCharacterName(character, effectiveLocale)
-  const conflictTip =
-    conflictSeverity === 'high'
-      ? t('audit.cardConflictHigh')
-      : conflictSeverity === 'warning'
-        ? t('audit.cardConflictWarning')
-        : undefined
+
+  const summaryParts: string[] = []
+  const intraTotal = (conflict?.intraRenderHighCount ?? 0) + (conflict?.intraRenderWarnCount ?? 0)
+  if (intraTotal > 0) {
+    summaryParts.push(t('audit.cardSummaryIntra', { count: intraTotal }))
+  }
+  const crossTotal = (conflict?.crossRenderHighCount ?? 0) + (conflict?.crossRenderWarnCount ?? 0)
+  if (crossTotal > 0) {
+    summaryParts.push(t('audit.cardSummaryCross', { count: crossTotal }))
+  }
+  const hotkeyTotal = (conflict?.intraHotkeyCount ?? 0) + (conflict?.crossHotkeyCount ?? 0)
+  if (hotkeyTotal > 0) {
+    summaryParts.push(t('audit.cardSummaryHotkey', { count: hotkeyTotal }))
+  }
+  const conflictTip = summaryParts.length > 0 ? summaryParts.join(' · ') : undefined
+
+  const crossTip = conflict?.crossRenderSeverity
+    ? t(
+        conflict.crossRenderSeverity === 'high'
+          ? 'audit.badgeCrossHighTip'
+          : 'audit.badgeCrossWarnTip',
+        {
+          count: crossTotal,
+          sample: conflict.crossRenderSamples[0] || ''
+        }
+      )
+    : undefined
+
+  const hotkeyTip = conflict?.hotkeyScope
+    ? t('audit.badgeHotkeyTip', {
+        keys: (conflict.hotkeyKeys.slice(0, 3).join(', ') || '-'),
+        count: hotkeyTotal
+      })
+    : undefined
+
+  function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.target !== event.currentTarget) return
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault()
+      onOpen()
+    }
+  }
+
+  function handleBadgeClick(event: MouseEvent<HTMLButtonElement>, category: 'render' | 'hotkeys') {
+    event.stopPropagation()
+    onOpenConflictAudit?.(character.folder, category)
+  }
 
   return (
-    <button
-      className={`char-card${dragging ? ' is-dragging' : ''}${conflictSeverity ? ` has-conflict-${conflictSeverity}` : ''}`}
+    <div
+      role="button"
+      tabIndex={0}
+      className={`char-card${dragging ? ' is-dragging' : ''}${conflict?.borderSeverity ? ` has-conflict-${conflict.borderSeverity}` : ''}`}
       onClick={onOpen}
+      onKeyDown={handleKeyDown}
       title={
         conflictTip ||
         (draggable ? `${character.folder} (${t('library.dragFolderHint')})` : character.folder)
@@ -57,8 +104,29 @@ export function CharacterCard({
             {initialOf(name)}
           </span>
         )}
-        {conflictSeverity ? (
-          <span className={`conflict-dot sev-${conflictSeverity}`} title={conflictTip} />
+        {conflict?.crossRenderSeverity || conflict?.hotkeyScope ? (
+          <div className="char-conflict-badges">
+            {conflict.crossRenderSeverity ? (
+              <button
+                type="button"
+                className={`conflict-badge-dot sev-${conflict.crossRenderSeverity}`}
+                title={crossTip}
+                aria-label={crossTip}
+                onClick={(event) => handleBadgeClick(event, 'render')}
+              />
+            ) : null}
+            {conflict.hotkeyScope ? (
+              <button
+                type="button"
+                className={`conflict-hotkey-badge scope-${conflict.hotkeyScope}`}
+                title={hotkeyTip}
+                aria-label={hotkeyTip}
+                onClick={(event) => handleBadgeClick(event, 'hotkeys')}
+              >
+                <Icon name="keyboard" size={12} />
+              </button>
+            ) : null}
+          </div>
         ) : null}
         {!character.known ? <span className="tag new">{t('character.tagNew')}</span> : null}
         {character.kind === 'utility' ? (
@@ -74,6 +142,6 @@ export function CharacterCard({
           {character.enabledCount > 0 ? ` · ${t('common.enabledCount', { count: character.enabledCount })}` : ''}
         </div>
       </div>
-    </button>
+    </div>
   )
 }

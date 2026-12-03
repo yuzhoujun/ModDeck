@@ -43,6 +43,7 @@ import type {
   SettingsPatch,
   SimpleResult,
   StorageOverview,
+  SyncAutoSaveIntervalResult,
   ToggleResult,
   UpdateCheckResult,
   UpdateInstallResult
@@ -184,6 +185,7 @@ export interface ModDeckApi {
   deleteMod(gameId: GameId, characterFolder: string, modFolder: string): Promise<ToggleResult>
   deleteMods(gameId: GameId, characterFolder: string, modFolders: string[]): Promise<ToggleResult>
   openModFolder(gameId: GameId, characterFolder: string, modFolder: string): Promise<ToggleResult>
+  openModIniFile(gameId: GameId, characterFolder: string, modFolder: string, relativeFile: string): Promise<ToggleResult>
   openCharacterFolder(gameId: GameId, characterFolder: string): Promise<ToggleResult>
   openPath(kind: 'mods' | 'game' | 'loader' | 'data' | 'logs' | 'backups' | 'languages' | 'locales', gameId?: GameId): Promise<ToggleResult>
   openBackupFolder(backupId: string): Promise<ToggleResult>
@@ -235,6 +237,7 @@ export interface ModDeckApi {
   deleteRosterPreset(gameId: GameId, presetId: string): Promise<ToggleResult>
   getD3dxAutoSaveInterval(gameId: GameId): Promise<number>
   setD3dxAutoSaveInterval(gameId: GameId, interval: number): Promise<ToggleResult>
+  setD3dxAutoSaveIntervalAll(interval: number): Promise<SyncAutoSaveIntervalResult>
   getD3dxSyncStatus(gameId: GameId): Promise<D3dxSyncStatus>
   analyzeModIni(
     gameId: GameId,

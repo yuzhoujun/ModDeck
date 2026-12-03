@@ -6,7 +6,8 @@ import type {
   GameSnapshot,
   ModInfo,
   RecentMod,
-  RosterPreset
+  RosterPreset,
+  UiSettings
 } from '../../shared/types'
 import { isUtilityCategory } from '../../shared/types'
 import { Icon } from './components/Icon'
@@ -14,7 +15,7 @@ import { ScrollTitle } from './components/ScrollTitle'
 import { errorMessage } from './utils'
 import { useI18n, getLocaleCharacterName, getLocaleGameName } from './i18n'
 
-type CharacterFilter = 'all' | 'withMods' | 'empty' | 'characters' | 'utility'
+type CharacterFilter = UiSettings['characterFilter']
 
 export function OverlayApp() {
   const { t, effectiveLocale } = useI18n()

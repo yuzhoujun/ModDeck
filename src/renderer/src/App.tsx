@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
 import type {
   Bootstrap,
+  CharacterConflictSummary,
   CharacterInfo,
   EnvironmentCheck,
   GameConflictAuditReport,
@@ -60,6 +61,10 @@ export default function App() {
   const [editingCustomGame, setEditingCustomGame] = useState<GameDef | null>(null)
   const [showRosterPresets, setShowRosterPresets] = useState(false)
   const [showConflictAudit, setShowConflictAudit] = useState(false)
+  const [auditModalFilter, setAuditModalFilter] = useState<{
+    characterFolder?: string | null
+    category?: 'all' | 'render' | 'hotkeys'
+  } | null>(null)
   const [auditReport, setAuditReport] = useState<GameConflictAuditReport | null>(null)
   const [suppressLaunchConflictWarn, setSuppressLaunchConflictWarn] = useState(false)
   const [pendingLaunch, setPendingLaunch] = useState<'game' | 'loader' | null>(null)
@@ -952,25 +957,102 @@ export default function App() {
     }
   }, [snapshot?.game.id, snapshot?.modsPathExists, snapshot?.enabledMods, snapshot?.totalMods])
 
+  function openConflictAudit(
+    characterFolder?: string,
+    category: 'all' | 'render' | 'hotkeys' = 'all'
+  ) {
+    setAuditModalFilter({
+      characterFolder: characterFolder ?? null,
+      category
+    })
+    setShowConflictAudit(true)
+  }
+
   const { conflictByCharacter, globalConflictSeverity, activeConflictCount } = useMemo(() => {
     if (!auditReport || !snapshot || auditReport.gameId !== snapshot.game.id) {
       return {
-        conflictByCharacter: {} as Record<string, 'high' | 'warning'>,
+        conflictByCharacter: {} as Record<string, CharacterConflictSummary>,
         globalConflictSeverity: null as 'high' | 'warning' | null,
         activeConflictCount: 0
       }
     }
-    const byChar: Record<string, 'high' | 'warning'> = {}
+    const byChar: Record<string, CharacterConflictSummary> = {}
+    const ensureChar = (folder: string): CharacterConflictSummary => {
+      let existing = byChar[folder]
+      if (!existing) {
+        existing = {
+          intraRenderHighCount: 0,
+          intraRenderWarnCount: 0,
+          crossRenderHighCount: 0,
+          crossRenderWarnCount: 0,
+          crossRenderSamples: [],
+          intraHotkeyCount: 0,
+          crossHotkeyCount: 0,
+          hotkeyKeys: [],
+          hasAny: false
+        }
+        byChar[folder] = existing
+      }
+      return existing
+    }
+
     let hasHigh = auditReport.summary.high > 0
     let hasWarning = auditReport.summary.warning > 0
     for (const item of auditReport.items) {
       if (item.severity !== 'high' && item.severity !== 'warning') continue
       if (item.severity === 'high') hasHigh = true
       if (item.severity === 'warning') hasWarning = true
+
+      if (item.category === 'hotkey-collision') {
+        const isIntra = item.scope === 'intra'
+        const charsSeen = new Set<string>()
+        for (const loc of item.locations) {
+          if (!loc.characterFolder) continue
+          if (!isIntra && loc.unguarded === false) continue
+          if (charsSeen.has(loc.characterFolder)) continue
+          charsSeen.add(loc.characterFolder)
+          const summary = ensureChar(loc.characterFolder)
+          summary.hasAny = true
+          if (isIntra) {
+            summary.hotkeyScope = 'intra'
+            summary.intraHotkeyCount += 1
+          } else {
+            if (!summary.hotkeyScope) summary.hotkeyScope = 'cross'
+            summary.crossHotkeyCount += 1
+          }
+          if (item.hotkey && !summary.hotkeyKeys.includes(item.hotkey)) {
+            summary.hotkeyKeys.push(item.hotkey)
+          }
+        }
+        continue
+      }
+
+      const isIntra = item.scope === 'intra'
+      const charsSeen = new Set<string>()
       for (const loc of item.locations) {
-        if (!loc.characterFolder) continue
-        if (item.severity === 'high' || byChar[loc.characterFolder] !== 'high') {
-          byChar[loc.characterFolder] = item.severity
+        if (!loc.characterFolder || charsSeen.has(loc.characterFolder)) continue
+        charsSeen.add(loc.characterFolder)
+        const summary = ensureChar(loc.characterFolder)
+        summary.hasAny = true
+        if (isIntra) {
+          if (item.severity === 'high') {
+            summary.borderSeverity = 'high'
+            summary.intraRenderHighCount += 1
+          } else {
+            if (summary.borderSeverity !== 'high') summary.borderSeverity = 'warning'
+            summary.intraRenderWarnCount += 1
+          }
+        } else {
+          if (item.severity === 'high') {
+            summary.crossRenderSeverity = 'high'
+            summary.crossRenderHighCount += 1
+          } else {
+            if (summary.crossRenderSeverity !== 'high') summary.crossRenderSeverity = 'warning'
+            summary.crossRenderWarnCount += 1
+          }
+          if (!summary.crossRenderSamples.includes(item.message)) {
+            summary.crossRenderSamples.push(item.message)
+          }
         }
       }
     }
@@ -982,6 +1064,15 @@ export default function App() {
     }
   }, [auditReport, snapshot])
 
+  const launchBlockingAuditItems = useMemo(() => {
+    if (!auditReport || !snapshot || auditReport.gameId !== snapshot.game.id) return []
+    return auditReport.items.filter(
+      (item) =>
+        item.category !== 'hotkey-collision' &&
+        (item.severity === 'high' || item.severity === 'warning')
+    )
+  }, [auditReport, snapshot])
+
   async function launchConfigured(kind: 'game' | 'loader', bypassGuard = false) {
     if (!snapshot) return
     if (!bypassGuard && !suppressLaunchConflictWarn && snapshot.modsPathExists) {
@@ -991,7 +1082,12 @@ export default function App() {
             ? auditReport
             : await window.moddeck.auditGameConflicts(snapshot.game.id)
         setAuditReport(report)
-        if (report.summary.high > 0 || report.summary.warning > 0) {
+        const blocking = report.items.filter(
+          (item) =>
+            item.category !== 'hotkey-collision' &&
+            (item.severity === 'high' || item.severity === 'warning')
+        )
+        if (blocking.length > 0) {
           setPendingLaunch(kind)
           return
         }
@@ -1330,7 +1426,9 @@ export default function App() {
             onReorderCharacters={reorderCharacters}
             onAdd={() => setCreating(true)}
             onOpenRosterPresets={() => setShowRosterPresets(true)}
-            onOpenConflictAudit={() => setShowConflictAudit(true)}
+            onOpenConflictAudit={(characterFolder, category) =>
+              openConflictAudit(characterFolder, category)
+            }
             conflictByCharacter={conflictByCharacter}
             globalConflictSeverity={globalConflictSeverity}
             activeConflictCount={activeConflictCount}
@@ -1361,7 +1459,7 @@ export default function App() {
                 className="btn ghost"
                 onClick={() => {
                   setPendingLaunch(null)
-                  setShowConflictAudit(true)
+                  openConflictAudit(undefined, 'render')
                 }}
               >
                 <Icon name="info" size={14} />
@@ -1391,24 +1489,21 @@ export default function App() {
         >
           <p className="muted" style={{ marginTop: 0 }}>
             {t('audit.launchGuardSummary', {
-              high: auditReport.summary.high,
-              warning: auditReport.summary.warning
+              high: launchBlockingAuditItems.filter((item) => item.severity === 'high').length,
+              warning: launchBlockingAuditItems.filter((item) => item.severity === 'warning').length
             })}
           </p>
           <ul className="launch-guard-list">
-            {auditReport.items
-              .filter((item) => item.severity === 'high' || item.severity === 'warning')
-              .slice(0, 5)
-              .map((item) => (
-                <li key={item.id}>
-                  <span className={`tag sev-${item.severity}`} style={{ marginRight: 8 }}>
-                    {item.severity === 'high'
-                      ? t('audit.severityHigh')
-                      : t('audit.severityWarning')}
-                  </span>
-                  {item.message}
-                </li>
-              ))}
+            {launchBlockingAuditItems.slice(0, 5).map((item) => (
+              <li key={item.id}>
+                <span className={`tag sev-${item.severity}`} style={{ marginRight: 8 }}>
+                  {item.severity === 'high'
+                    ? t('audit.severityHigh')
+                    : t('audit.severityWarning')}
+                </span>
+                {item.message}
+              </li>
+            ))}
           </ul>
         </Modal>
       ) : null}
@@ -1438,6 +1533,8 @@ export default function App() {
       {showConflictAudit && snapshot ? (
         <ConflictAuditModal
           game={snapshot.game}
+          initialCategory={auditModalFilter?.category ?? 'all'}
+          initialCharacterFolder={auditModalFilter?.characterFolder ?? null}
           onClose={() => setShowConflictAudit(false)}
           onNotify={notify}
           onMutated={() => void refreshSnapshot(snapshot.game.id)}

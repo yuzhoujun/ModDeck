@@ -803,6 +803,149 @@ fn inspect_shader_extras(
     )
 }
 
+pub fn parse_d3dx_reload_config(text: &str) -> Option<String> {
+    let mut current_section = String::new();
+    let mut hunting_val: Option<String> = None;
+    let mut fallback_val: Option<String> = None;
+
+    for raw_line in text.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with(';') || trimmed.starts_with('#') {
+            continue;
+        }
+        if trimmed.starts_with('[') {
+            if let Some(end) = trimmed.find(']') {
+                current_section = trimmed[1..end].trim().to_ascii_lowercase();
+                continue;
+            }
+        }
+        let clean = trimmed.split(';').next().unwrap_or("").trim();
+        let Some((lhs, rhs)) = clean.split_once('=') else {
+            continue;
+        };
+        if !lhs.trim().eq_ignore_ascii_case("reload_config") {
+            continue;
+        }
+        let val = rhs.trim();
+        if val.is_empty() {
+            continue;
+        }
+        if current_section == "hunting" {
+            hunting_val = Some(val.to_string());
+        } else if fallback_val.is_none() {
+            fallback_val = Some(val.to_string());
+        }
+    }
+    hunting_val.or(fallback_val)
+}
+
+pub fn format_d3dx_reload_display(raw: &str) -> String {
+    let mut modifiers: Vec<&'static str> = Vec::new();
+    let mut keys: Vec<String> = Vec::new();
+
+    for chunk in raw.split_whitespace() {
+        for sub in chunk.split('+') {
+            let trimmed = sub.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let lower = trimmed.to_ascii_lowercase();
+            if lower.starts_with("no_") {
+                continue;
+            }
+            let stripped = lower.strip_prefix("vk_").unwrap_or(&lower);
+            match stripped {
+                "ctrl" | "control" | "lctrl" | "rctrl" | "lcontrol" | "rcontrol" => {
+                    if !modifiers.contains(&"Ctrl") {
+                        modifiers.push("Ctrl");
+                    }
+                }
+                "alt" | "menu" | "lalt" | "ralt" | "lmenu" | "rmenu" => {
+                    if !modifiers.contains(&"Alt") {
+                        modifiers.push("Alt");
+                    }
+                }
+                "shift" | "lshift" | "rshift" => {
+                    if !modifiers.contains(&"Shift") {
+                        modifiers.push("Shift");
+                    }
+                }
+                "win" | "lwin" | "rwin" => {
+                    if !modifiers.contains(&"Win") {
+                        modifiers.push("Win");
+                    }
+                }
+                _ => {
+                    let display = if stripped.len() == 1
+                        || (stripped.starts_with('f')
+                            && stripped[1..].parse::<u8>().is_ok())
+                    {
+                        stripped.to_ascii_uppercase()
+                    } else if let Some(first) = stripped.chars().next() {
+                        let mut chars = stripped.chars();
+                        chars.next();
+                        format!("{}{}", first.to_ascii_uppercase(), chars.as_str())
+                    } else {
+                        String::new()
+                    };
+                    if !display.is_empty() {
+                        keys.push(display);
+                    }
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    for m in modifiers {
+        out.push(m.to_string());
+    }
+    out.extend(keys);
+    if out.is_empty() {
+        raw.trim().to_string()
+    } else {
+        out.join("+")
+    }
+}
+
+pub fn parse_d3dx_auto_save_interval(text: &str) -> Option<i64> {
+    for raw_line in text.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with(';') || trimmed.starts_with('#') {
+            continue;
+        }
+        let clean = trimmed.split(';').next().unwrap_or("").trim();
+        let Some((lhs, rhs)) = clean.split_once('=') else {
+            continue;
+        };
+        if lhs.trim().eq_ignore_ascii_case("settings_auto_save_interval") {
+            if let Ok(val) = rhs.trim().parse::<i64>() {
+                return Some(val);
+            }
+        }
+    }
+    None
+}
+
+pub fn read_d3dx_reload_config(mods_path: &Path) -> Option<String> {
+    let mods_str = mods_path.to_str()?;
+    let root = resolve_env_root(mods_str)?;
+    let d3dx_path = root.join("d3dx.ini");
+    let target = if d3dx_path.is_file() {
+        d3dx_path
+    } else {
+        let fallback = mods_path.join("d3dx.ini");
+        if fallback.is_file() {
+            fallback
+        } else {
+            return None;
+        }
+    };
+    let bytes = fs::read(target).ok()?;
+    let text = String::from_utf8_lossy(&bytes);
+    parse_d3dx_reload_config(&text)
+}
+
 /// Checks `d3dx.ini` `exclude_recursive = DISABLED*`, `ShaderCache`, and `ShaderFixes` per game.
 pub fn check_environment_for_settings(
     settings: &Settings,
@@ -837,6 +980,9 @@ pub fn check_environment_for_settings(
                 }),
                 shader_cache: None,
                 shader_fixes: None,
+                auto_save_interval: None,
+                reload_config_key: None,
+                reload_config_display: None,
             });
             continue;
         }
@@ -861,6 +1007,9 @@ pub fn check_environment_for_settings(
                 }),
                 shader_cache: Some(shader_cache),
                 shader_fixes: Some(shader_fixes),
+                auto_save_interval: None,
+                reload_config_key: None,
+                reload_config_display: None,
             });
             continue;
         }
@@ -885,6 +1034,11 @@ pub fn check_environment_for_settings(
                     }
                 }
                 let (shader_cache, shader_fixes) = inspect_shader_extras(&root, &raw_lines);
+                let auto_save_interval = Some(parse_d3dx_auto_save_interval(&text).unwrap_or(60));
+                let reload_config_key = parse_d3dx_reload_config(&text);
+                let reload_config_display = reload_config_key
+                    .as_deref()
+                    .map(format_d3dx_reload_display);
                 result.push(EnvironmentCheck {
                     game_id: target,
                     mods_path,
@@ -906,6 +1060,9 @@ pub fn check_environment_for_settings(
                     },
                     shader_cache: Some(shader_cache),
                     shader_fixes: Some(shader_fixes),
+                    auto_save_interval,
+                    reload_config_key,
+                    reload_config_display,
                 });
             }
             Err(err) => {
@@ -918,6 +1075,9 @@ pub fn check_environment_for_settings(
                     detail: Some(err.to_string()),
                     shader_cache: None,
                     shader_fixes: None,
+                    auto_save_interval: None,
+                    reload_config_key: None,
+                    reload_config_display: None,
                 });
             }
         }
@@ -1405,7 +1565,7 @@ mod tests {
         fs::write(fixes_dir.join("fix.hlsl"), b"// fix").unwrap();
         fs::write(
             efmi_dir.join("d3dx.ini"),
-            "[Rendering]\r\ncache_shaders = 1\r\n[Loader]\r\nexclude_recursive = DISABLED*\r\n",
+            "[Rendering]\r\ncache_shaders = 1\r\n[Hunting]\r\nreload_config = no_modifiers VK_F10\r\n[Loader]\r\nexclude_recursive = DISABLED*\r\nsettings_auto_save_interval = 30\r\n",
         )
         .unwrap();
 
@@ -1441,6 +1601,10 @@ mod tests {
         let checks = check_environment_for_settings(&updated, Some("endfield"), true);
         assert_eq!(checks.len(), 1);
         assert_eq!(checks[0].status, "ok");
+        assert_eq!(checks[0].auto_save_interval, Some(30));
+        assert_eq!(checks[0].reload_config_key.as_deref(), Some("no_modifiers VK_F10"));
+        assert_eq!(checks[0].reload_config_display.as_deref(), Some("F10"));
+        assert_eq!(format_d3dx_reload_display("ctrl VK_F9"), "Ctrl+F9");
         assert_eq!(PathBuf::from(&checks[0].root), efmi_dir);
         assert_eq!(PathBuf::from(&checks[0].d3dx_path), efmi_dir.join("d3dx.ini"));
         let sc = checks[0].shader_cache.as_ref().unwrap();

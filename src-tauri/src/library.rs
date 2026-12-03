@@ -961,21 +961,24 @@ fn classify_hotkey_hint(key: &str, key_type: Option<&str>) -> Option<&'static st
 fn flush_section_hotkeys(
     hotkeys: &mut Vec<ModHotkey>,
     section: &str,
-    keys: &mut Vec<String>,
+    keys: &mut Vec<(String, usize)>,
     key_type: &mut Option<String>,
+    source_file: &str,
 ) {
     let sec_type = key_type.take().filter(|s| !s.is_empty());
     if section.is_empty() {
         keys.clear();
         return;
     }
-    for k in keys.drain(..) {
+    for (k, line_num) in keys.drain(..) {
         let hint_kind = classify_hotkey_hint(&k, sec_type.as_deref()).map(str::to_string);
         hotkeys.push(ModHotkey {
             section: section.to_string(),
             key: k,
             key_type: sec_type.clone(),
             hint_kind,
+            source_file: Some(source_file.to_string()),
+            line: Some(line_num),
         });
     }
 }
@@ -994,18 +997,26 @@ fn extract_ini_hotkeys(mod_path: &Path, ini_files: &[String]) -> Vec<ModHotkey> 
             continue;
         };
         let text = decode_ini_text_lossy(&bytes);
+        let rel_posix = rel.replace('\\', "/");
         let mut section = String::new();
-        let mut sec_keys: Vec<String> = Vec::new();
+        let mut sec_keys: Vec<(String, usize)> = Vec::new();
         let mut sec_type: Option<String> = None;
 
-        for raw_line in text.lines() {
+        for (idx, raw_line) in text.lines().enumerate() {
+            let line_num = idx + 1;
             let trimmed = raw_line.trim();
             if trimmed.is_empty() || trimmed.starts_with(';') {
                 continue;
             }
             if let Some(after_open) = trimmed.strip_prefix('[') {
                 if let Some(end_idx) = after_open.find(']') {
-                    flush_section_hotkeys(&mut hotkeys, &section, &mut sec_keys, &mut sec_type);
+                    flush_section_hotkeys(
+                        &mut hotkeys,
+                        &section,
+                        &mut sec_keys,
+                        &mut sec_type,
+                        &rel_posix,
+                    );
                     section = after_open[..end_idx].trim().to_string();
                     continue;
                 }
@@ -1020,7 +1031,7 @@ fn extract_ini_hotkeys(mod_path: &Path, ini_files: &[String]) -> Vec<ModHotkey> 
             let val = rhs.split(';').next().unwrap_or("").trim();
             if prop.eq_ignore_ascii_case("key") || prop.eq_ignore_ascii_case("back") {
                 if !val.is_empty() {
-                    sec_keys.push(val.to_string());
+                    sec_keys.push((val.to_string(), line_num));
                 }
             } else if prop.eq_ignore_ascii_case("type") {
                 if !val.is_empty() {
@@ -1028,7 +1039,13 @@ fn extract_ini_hotkeys(mod_path: &Path, ini_files: &[String]) -> Vec<ModHotkey> 
                 }
             }
         }
-        flush_section_hotkeys(&mut hotkeys, &section, &mut sec_keys, &mut sec_type);
+        flush_section_hotkeys(
+            &mut hotkeys,
+            &section,
+            &mut sec_keys,
+            &mut sec_type,
+            &rel_posix,
+        );
     }
     hotkeys
 }

@@ -880,6 +880,23 @@ fn dedupe_locs_by_mod(locs: &[ConflictAuditModLocation]) -> Vec<ConflictAuditMod
     out
 }
 
+fn infer_locations_scope(locs: &[ConflictAuditModLocation]) -> &'static str {
+    let mut chars: HashSet<&str> = HashSet::new();
+    let mut has_root = false;
+    for l in locs {
+        if l.character_folder.trim().is_empty() {
+            has_root = true;
+        } else {
+            chars.insert(l.character_folder.as_str());
+        }
+    }
+    if !has_root && chars.len() == 1 {
+        "intra"
+    } else {
+        "cross"
+    }
+}
+
 fn normalize_ini_key_binding(raw: &str) -> Option<String> {
     let mut modifiers: Vec<&'static str> = Vec::new();
     let mut keys: Vec<String> = Vec::new();
@@ -962,6 +979,8 @@ pub fn audit_game_mods_conflicts(
                     id: "env:shader-fixes".to_string(),
                     severity: "warning".to_string(),
                     category: "shader-fixes".to_string(),
+                    scope: Some("env".to_string()),
+                    hotkey: None,
                     message: if is_en {
                         format!("ShaderFixes directory contains {} custom shader files", sf.file_count)
                     } else {
@@ -995,6 +1014,8 @@ pub fn audit_game_mods_conflicts(
                     id: "env:shader-cache".to_string(),
                     severity: "info".to_string(),
                     category: "shader-cache".to_string(),
+                    scope: Some("env".to_string()),
+                    hotkey: None,
                     message: if is_en {
                         format!("ShaderCache directory contains {} cached files", sc.file_count)
                     } else {
@@ -1157,6 +1178,7 @@ pub fn audit_game_mods_conflicts(
                     line: 1,
                     section: None,
                     snippet: None,
+                    unguarded: None,
                 });
             }
             if base_ini == "crossibclassifier.ini" {
@@ -1168,6 +1190,7 @@ pub fn audit_game_mods_conflicts(
                     line: 1,
                     section: None,
                     snippet: None,
+                    unguarded: None,
                 });
             }
             if base_ini.contains("katfxmatcap") || lower_folder.contains("katfxmatcap") {
@@ -1179,6 +1202,7 @@ pub fn audit_game_mods_conflicts(
                     line: 1,
                     section: None,
                     snippet: None,
+                    unguarded: None,
                 });
             }
 
@@ -1249,6 +1273,7 @@ pub fn audit_game_mods_conflicts(
                             line: line_num,
                             section: Some(cur.section.clone()),
                             snippet: None,
+                            unguarded: None,
                         });
                     }
                 }
@@ -1272,6 +1297,7 @@ pub fn audit_game_mods_conflicts(
                         line: *line_num,
                         section: Some(sec.section.clone()),
                         snippet: Some(format!("key = {raw_key}")),
+                        unguarded: None,
                     },
                 ));
             }
@@ -1283,6 +1309,8 @@ pub fn audit_game_mods_conflicts(
                     ),
                     severity: "warning".to_string(),
                     category: "embedded-shader-regex".to_string(),
+                    scope: Some("cross".to_string()),
+                    hotkey: None,
                     message: if is_en {
                         format!("{} embeds [{}]", unit.name, sec.section)
                     } else {
@@ -1303,6 +1331,7 @@ pub fn audit_game_mods_conflicts(
                         line: sec.start_line,
                         section: Some(sec.section.clone()),
                         snippet: None,
+                        unguarded: None,
                     }],
                 });
             }
@@ -1323,6 +1352,7 @@ pub fn audit_game_mods_conflicts(
                         line: *line_num,
                         section: Some(sec.section.clone()),
                         snippet: None,
+                        unguarded: None,
                     };
                     global_so_map.entry(hash.clone()).or_default().push(loc.clone());
 
@@ -1331,6 +1361,8 @@ pub fn audit_game_mods_conflicts(
                             id: format!("so-skip:{}:{}:{}", unit.folder_name, sec.file, line_num),
                             severity: "warning".to_string(),
                             category: "shader-override".to_string(),
+                            scope: Some("cross".to_string()),
+                            hotkey: None,
                             message: if is_en {
                                 format!("{} declares raw global ShaderOverride ({})", unit.name, hash)
                             } else {
@@ -1353,10 +1385,13 @@ pub fn audit_game_mods_conflicts(
 
     let rabbit_mods = dedupe_locs_by_mod(&rabbit_fx_locs);
     if rabbit_mods.len() > 1 {
+        let scope = infer_locations_scope(&rabbit_mods).to_string();
         items.push(GameConflictAuditItem {
             id: "dup:rabbitfx".to_string(),
             severity: "high".to_string(),
             category: "duplicate-fx-plugin".to_string(),
+            scope: Some(scope),
+            hotkey: None,
             message: if is_en {
                 format!("Duplicate shared FX plugin detected: RabbitFX ({} copies)", rabbit_mods.len())
             } else {
@@ -1375,10 +1410,13 @@ pub fn audit_game_mods_conflicts(
 
     let cross_ib_mods = dedupe_locs_by_mod(&cross_ib_locs);
     if cross_ib_mods.len() > 1 {
+        let scope = infer_locations_scope(&cross_ib_mods).to_string();
         items.push(GameConflictAuditItem {
             id: "dup:crossib".to_string(),
             severity: "high".to_string(),
             category: "duplicate-fx-plugin".to_string(),
+            scope: Some(scope),
+            hotkey: None,
             message: if is_en {
                 format!("Duplicate shared FX plugin detected: CrossIBClassifier.ini ({} copies)", cross_ib_mods.len())
             } else {
@@ -1399,10 +1437,13 @@ pub fn audit_game_mods_conflicts(
     if !rabbit_mods.is_empty() && !kat_mods.is_empty() {
         let mut combined = rabbit_mods;
         combined.extend(kat_mods);
+        let scope = infer_locations_scope(&combined).to_string();
         items.push(GameConflictAuditItem {
             id: "mutex:rabbitfx-katfx".to_string(),
             severity: "high".to_string(),
             category: "mutually-exclusive-fx".to_string(),
+            scope: Some(scope),
+            hotkey: None,
             message: if is_en {
                 "Mutually exclusive FX plugins enabled: KatFXMatcap and RabbitFX".to_string()
             } else {
@@ -1424,10 +1465,13 @@ pub fn audit_game_mods_conflicts(
         if distinct.len() < 2 {
             continue;
         }
+        let scope = infer_locations_scope(&distinct).to_string();
         items.push(GameConflictAuditItem {
             id: format!("global-so:{hash}"),
             severity: "high".to_string(),
             category: "shader-override".to_string(),
+            scope: Some(scope),
+            hotkey: None,
             message: if is_en {
                 format!("Global ShaderOverride hash collision: {hash} ({} mods)", distinct.len())
             } else {
@@ -1455,6 +1499,8 @@ pub fn audit_game_mods_conflicts(
                 id: format!("char-hash:{char_folder}:{hash}"),
                 severity: severity.to_string(),
                 category: "hash-collision".to_string(),
+                scope: Some("intra".to_string()),
+                hotkey: None,
                 message: if is_en {
                     format!("Hash collision in {char_folder}: {hash} ({} mods)", distinct.len())
                 } else {
@@ -1498,6 +1544,8 @@ pub fn audit_game_mods_conflicts(
                     id: format!("hotkey:char:{char_folder}:{norm_key}"),
                     severity: "warning".to_string(),
                     category: "hotkey-collision".to_string(),
+                    scope: Some("intra".to_string()),
+                    hotkey: Some(display_key.to_string()),
                     message: if is_en {
                         format!(
                             "Hotkey collision in {char_folder}: {display_key} ({} mods)",
@@ -1538,35 +1586,73 @@ pub fn audit_game_mods_conflicts(
                     .map(|(d, _, _)| d.as_str())
                     .unwrap_or(norm_key.as_str());
                 if any_unguarded {
+                    // Preserve insertion order while tracking whether each mod has any unguarded binding
+                    let mut mod_order: Vec<String> = Vec::new();
+                    let mut per_mod: HashMap<String, (bool, ConflictAuditModLocation)> =
+                        HashMap::new();
+                    for (_, guarded, loc) in &entries {
+                        let mod_key = format!("{}/{}", loc.character_folder, loc.folder_name);
+                        let is_unguarded = !*guarded;
+                        match per_mod.get_mut(&mod_key) {
+                            None => {
+                                mod_order.push(mod_key.clone());
+                                per_mod.insert(mod_key, (is_unguarded, loc.clone()));
+                            }
+                            Some((prev_unguarded, prev_loc)) => {
+                                if is_unguarded && !*prev_unguarded {
+                                    *prev_unguarded = true;
+                                    *prev_loc = loc.clone();
+                                }
+                            }
+                        }
+                    }
+                    let mut attributed_locs: Vec<ConflictAuditModLocation> = mod_order
+                        .into_iter()
+                        .filter_map(|k| {
+                            per_mod.remove(&k).map(|(is_unguarded, mut loc)| {
+                                loc.unguarded = Some(is_unguarded);
+                                loc
+                            })
+                        })
+                        .collect();
+                    attributed_locs.sort_by(|a, b| {
+                        b.unguarded
+                            .unwrap_or(false)
+                            .cmp(&a.unguarded.unwrap_or(false))
+                    });
                     items.push(GameConflictAuditItem {
                         id: format!("hotkey:global-unguarded:{norm_key}"),
                         severity: "warning".to_string(),
                         category: "hotkey-collision".to_string(),
+                        scope: Some("cross".to_string()),
+                        hotkey: Some(display_key.to_string()),
                         message: if is_en {
                             format!(
                                 "Unguarded global hotkey collision: {display_key} ({} mods)",
-                                all_distinct.len()
+                                attributed_locs.len()
                             )
                         } else {
                             format!(
                                 "全局无门控快捷键冲突：{display_key}（涉及 {} 个 Mod）",
-                                all_distinct.len()
+                                attributed_locs.len()
                             )
                         },
                         detail: Some(if is_en {
-                            "Multiple mods across characters or root folders bind this hotkey without a condition/$active guard, so pressing it may toggle unrelated mods.".to_string()
+                            "At least one mod binds this hotkey without a condition/$active guard; only unguarded source categories are flagged on the main library grid.".to_string()
                         } else {
-                            "多个跨角色或全局 Mod 绑定了相同按键且缺少 condition / $active 条件门控，按下时可能误触其它角色的变体开关。".to_string()
+                            "至少有一个 Mod 绑定此按键时缺少 condition / $active 条件门控；主界面仅在缺少门控的源头分类上标提醒。".to_string()
                         }),
                         hash: None,
                         filter_index: None,
-                        locations: all_distinct,
+                        locations: attributed_locs,
                     });
                 } else {
                     items.push(GameConflictAuditItem {
                         id: format!("hotkey:cross-char:{norm_key}"),
                         severity: "info".to_string(),
                         category: "hotkey-collision".to_string(),
+                        scope: Some("cross".to_string()),
+                        hotkey: Some(display_key.to_string()),
                         message: if is_en {
                             format!(
                                 "Cross-character guarded hotkey reuse: {display_key} ({} mods)",
@@ -1811,20 +1897,24 @@ mod tests {
         // (a) Same-character collision: Mod1 & Mod2 under Anke both bind K -> warning
         let anke_1 = mods_dir.join("Anke").join("Mod1");
         let anke_2 = mods_dir.join("Anke").join("Mod2");
-        // (b) Cross-character unguarded collision: Jinhsi & Changli both bind unguarded Ctrl+G -> warning
+        // (b) Cross-character unguarded collision: Jinhsi (unguarded) & Changli (guarded bystander) both bind Ctrl+G -> warning
         let jinhsi_u = mods_dir.join("Jinhsi").join("DressA");
-        let changli_u = mods_dir.join("Changli").join("DressB");
+        let changli_g = mods_dir.join("Changli").join("DressB");
         // (c) Cross-character condition-guarded reuse: Sanhua & Verina both bind Alt+H with $active == 1 -> info
         let sanhua_g = mods_dir.join("Sanhua").join("SkinA");
         let verina_g = mods_dir.join("Verina").join("SkinB");
 
-        for d in [&anke_1, &anke_2, &jinhsi_u, &changli_u, &sanhua_g, &verina_g] {
+        for d in [&anke_1, &anke_2, &jinhsi_u, &changli_g, &sanhua_g, &verina_g] {
             fs::create_dir_all(d).unwrap();
         }
         fs::write(anke_1.join("a.ini"), "[KeySwap]\nkey = K\n").unwrap();
         fs::write(anke_2.join("b.ini"), "[KeyVar]\nkey = no_modifiers k\n").unwrap();
         fs::write(jinhsi_u.join("c.ini"), "[KeyMode]\nkey = ctrl G\n").unwrap();
-        fs::write(changli_u.join("d.ini"), "[KeyMode]\nkey = Control G\n").unwrap();
+        fs::write(
+            changli_g.join("d.ini"),
+            "[KeyMode]\ncondition = $active == 1\nkey = Control G\n",
+        )
+        .unwrap();
         fs::write(
             sanhua_g.join("e.ini"),
             "[KeyCycle]\ncondition = $active == 1\nkey = alt H\n",
@@ -1846,6 +1936,8 @@ mod tests {
             .expect("expected same-character hotkey collision");
         assert_eq!(same_char.severity, "warning");
         assert_eq!(same_char.category, "hotkey-collision");
+        assert_eq!(same_char.scope.as_deref(), Some("intra"));
+        assert!(same_char.hotkey.is_some());
 
         let cross_unguarded = report
             .items
@@ -1854,6 +1946,20 @@ mod tests {
             .expect("expected unguarded global hotkey collision");
         assert_eq!(cross_unguarded.severity, "warning");
         assert_eq!(cross_unguarded.category, "hotkey-collision");
+        assert_eq!(cross_unguarded.scope.as_deref(), Some("cross"));
+        assert!(cross_unguarded.hotkey.is_some());
+        let jinhsi_loc = cross_unguarded
+            .locations
+            .iter()
+            .find(|l| l.character_folder == "Jinhsi")
+            .expect("expected Jinhsi location");
+        assert_eq!(jinhsi_loc.unguarded, Some(true));
+        let changli_loc = cross_unguarded
+            .locations
+            .iter()
+            .find(|l| l.character_folder == "Changli")
+            .expect("expected Changli location");
+        assert_eq!(changli_loc.unguarded, Some(false));
 
         let cross_guarded = report
             .items
@@ -1862,6 +1968,8 @@ mod tests {
             .expect("expected guarded cross-character hotkey info");
         assert_eq!(cross_guarded.severity, "info");
         assert_eq!(cross_guarded.category, "hotkey-collision");
+        assert_eq!(cross_guarded.scope.as_deref(), Some("cross"));
+        assert!(cross_guarded.hotkey.is_some());
 
         let _ = fs::remove_dir_all(&root);
     }

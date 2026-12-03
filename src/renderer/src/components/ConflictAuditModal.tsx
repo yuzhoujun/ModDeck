@@ -18,12 +18,16 @@ function formatBytes(bytes: number): string {
 
 export function ConflictAuditModal({
   game,
+  initialCategory = 'all',
+  initialCharacterFolder = null,
   onClose,
   onNotify,
   onMutated,
   onReportLoaded
 }: {
   game: GameDef
+  initialCategory?: 'all' | 'render' | 'hotkeys'
+  initialCharacterFolder?: string | null
   onClose: () => void
   onNotify: (text: string, kind?: 'ok' | 'err' | 'info') => void
   onMutated?: () => void
@@ -33,10 +37,19 @@ export function ConflictAuditModal({
   const [loading, setLoading] = useState(true)
   const [report, setReport] = useState<GameConflictAuditReport | null>(null)
   const [filter, setFilter] = useState<'all' | ConflictSeverity>('all')
-  const [catFilter, setCatFilter] = useState<'all' | 'render' | 'hotkeys'>('all')
+  const [catFilter, setCatFilter] = useState<'all' | 'render' | 'hotkeys'>(initialCategory)
+  const [charFilter, setCharFilter] = useState<string | null>(initialCharacterFolder)
   const [clearingCache, setClearingCache] = useState(false)
   const [exporting, setExporting] = useState(false)
   const [disablingKey, setDisablingKey] = useState<string | null>(null)
+
+  useEffect(() => {
+    setCatFilter(initialCategory)
+  }, [initialCategory])
+
+  useEffect(() => {
+    setCharFilter(initialCharacterFolder ?? null)
+  }, [initialCharacterFolder])
 
   async function runAudit() {
     setLoading(true)
@@ -113,10 +126,13 @@ export function ConflictAuditModal({
   }
 
   const items = report?.items || []
-  const hotkeyCount = items.filter((item) => item.category === 'hotkey-collision').length
-  const renderCount = items.length - hotkeyCount
+  const charScopedItems = charFilter
+    ? items.filter((item) => item.locations.some((loc) => loc.characterFolder === charFilter))
+    : items
+  const hotkeyCount = charScopedItems.filter((item) => item.category === 'hotkey-collision').length
+  const renderCount = charScopedItems.length - hotkeyCount
 
-  const visibleItems = items.filter((item) => {
+  const visibleItems = charScopedItems.filter((item) => {
     const matchesSeverity = filter === 'all' || item.severity === filter
     const isHotkey = item.category === 'hotkey-collision'
     const matchesCategory =
@@ -126,7 +142,18 @@ export function ConflictAuditModal({
     return matchesSeverity && matchesCategory
   })
 
-  const shouldCollapseCrossCharHotkeys = filter === 'all' && catFilter === 'all'
+  const shouldCollapseCrossCharHotkeys = filter === 'all' && catFilter === 'all' && !charFilter
+
+  async function handleOpenIni(characterFolder: string, folderName: string, file: string) {
+    try {
+      const res = await window.moddeck.openModIniFile(game.id, characterFolder, folderName, file)
+      if (!res.ok) {
+        onNotify(res.error || t('common.operationFailed'), 'err')
+      }
+    } catch (error) {
+      onNotify(errorMessage(error), 'err')
+    }
+  }
   const crossCharInfoHotkeys = shouldCollapseCrossCharHotkeys
     ? visibleItems.filter(
         (item) => item.severity === 'info' && item.category === 'hotkey-collision'
@@ -170,10 +197,25 @@ export function ConflictAuditModal({
                       {loc.line > 0 ? `:${loc.line}` : ''}
                     </code>
                     {loc.section ? <span className="tag">[{loc.section}]</span> : null}
+                    {item.category === 'hotkey-collision' && loc.unguarded === true ? (
+                      <span className="tag warn">{t('audit.missingConditionTag')}</span>
+                    ) : null}
                   </div>
-                  {showAction ? (
-                    <div className="audit-loc-actions">
-                      {loc.characterFolder ? (
+                  <div className="audit-loc-actions">
+                    {loc.file ? (
+                      <button
+                        type="button"
+                        className="btn ghost tiny-btn"
+                        title={t('audit.openIniFile')}
+                        onClick={() =>
+                          void handleOpenIni(loc.characterFolder, loc.folderName, loc.file)
+                        }
+                      >
+                        <Icon name="fileText" size={12} />
+                      </button>
+                    ) : null}
+                    {showAction ? (
+                      loc.characterFolder ? (
                         <>
                           <button
                             type="button"
@@ -208,9 +250,9 @@ export function ConflictAuditModal({
                           <Icon name="folder" size={12} />
                           {t('audit.openModsFolder')}
                         </button>
-                      )}
-                    </div>
-                  ) : null}
+                      )
+                    ) : null}
+                  </div>
                 </div>
               )
             })}
@@ -301,7 +343,7 @@ export function ConflictAuditModal({
               className={`chip-btn${catFilter === 'all' ? ' active' : ''}`}
               onClick={() => setCatFilter('all')}
             >
-              {t('audit.catAll')} ({items.length})
+              {t('audit.catAll')} ({charScopedItems.length})
             </button>
             <button
               type="button"
@@ -317,6 +359,16 @@ export function ConflictAuditModal({
             >
               {t('audit.catHotkeys')} ({hotkeyCount})
             </button>
+            {charFilter ? (
+              <button
+                type="button"
+                className="chip-btn active audit-char-chip"
+                onClick={() => setCharFilter(null)}
+                title={t('common.clear')}
+              >
+                {t('audit.filterCategoryChip', { name: charFilter })} ×
+              </button>
+            ) : null}
           </div>
 
           {report.environment?.shaderCache?.dirExists &&

@@ -50,22 +50,12 @@ export function SettingsView({
   }, [initialTab])
   const [draft, setDraft] = useState<Settings>(settings)
   const [hotkeyDraft, setHotkeyDraft] = useState(settings.ui.overlayHotkey)
-  const [reloadHotkeyDraft, setReloadHotkeyDraft] = useState(settings.ui.reloadHotkey || 'F10')
   const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle')
   const [hotkeyMessage, setHotkeyMessage] = useState<string | null>(null)
-  const [reloadHotkeyMessage, setReloadHotkeyMessage] = useState<string | null>(null)
   const [info, setInfo] = useState<AppInfo | null>(null)
   const [envResults, setEnvResults] = useState<EnvironmentCheck[]>([])
   const [envChecking, setEnvChecking] = useState(false)
   const [rosterStatus, setRosterStatus] = useState<RosterSyncStatus | null>(null)
-  const [d3dxAutoSaveInterval, setD3dxAutoSaveInterval] = useState<number>(60)
-
-  useEffect(() => {
-    const targetGameId = draft.activeGameId || settings.activeGameId
-    if (targetGameId) {
-      window.moddeck.getD3dxAutoSaveInterval(targetGameId).then(setD3dxAutoSaveInterval).catch(() => undefined)
-    }
-  }, [draft.activeGameId, settings.activeGameId])
 
   const [rosterSyncing, setRosterSyncing] = useState(false)
   const [autoDetecting, setAutoDetecting] = useState(false)
@@ -76,6 +66,8 @@ export function SettingsView({
   const [clearingCacheGameId, setClearingCacheGameId] = useState<string | null>(null)
   const [togglingCacheGameId, setTogglingCacheGameId] = useState<string | null>(null)
   const [togglingExcludeGameId, setTogglingExcludeGameId] = useState<string | null>(null)
+  const [savingIntervalGameId, setSavingIntervalGameId] = useState<string | null>(null)
+  const [syncingIntervalAll, setSyncingIntervalAll] = useState(false)
   const [storageOverview, setStorageOverview] = useState<StorageOverview | null>(null)
   const [storageLoading, setStorageLoading] = useState(false)
   const [bundleInspect, setBundleInspect] = useState<ConfigBundleInspection | null>(null)
@@ -106,7 +98,6 @@ export function SettingsView({
   useEffect(() => {
     setDraft(settings)
     setHotkeyDraft(settings.ui.overlayHotkey)
-    setReloadHotkeyDraft(settings.ui.reloadHotkey || 'F10')
   }, [settings])
 
   useEffect(() => {
@@ -329,35 +320,8 @@ export function SettingsView({
     }
   }
 
-  function captureReloadHotkey(event: KeyboardEvent<HTMLInputElement>) {
-    const combo = formatCapturedKey(event)
-    if (!combo) return
-    setReloadHotkeyDraft(combo)
-    void applyReloadHotkey(combo)
-  }
-
-  async function applyReloadHotkey(value: string) {
-    setReloadHotkeyMessage(null)
-    try {
-      const result = await window.moddeck.setReloadHotkey(value)
-      if (!result.ok) {
-        setReloadHotkeyMessage(result.error || t('settings.notify.reloadHotkeyFailed'))
-        return
-      }
-      const nextVal = result.hotkey ?? (value || 'F10')
-      setReloadHotkeyDraft(nextVal)
-      setDraft((current) => ({ ...current, ui: { ...current.ui, reloadHotkey: nextVal } }))
-      setReloadHotkeyMessage(t('settings.notify.reloadHotkeySaved', { hotkey: nextVal }))
-      setSaveStatus('saved')
-      if (savedBadgeTimerRef.current) clearTimeout(savedBadgeTimerRef.current)
-      savedBadgeTimerRef.current = setTimeout(() => setSaveStatus('idle'), 2400)
-    } catch (error) {
-      setReloadHotkeyMessage(errorMessage(error))
-    }
-  }
-
   useEffect(() => {
-    if (tab === 'environment' && envResults.length === 0 && !envChecking) {
+    if ((tab === 'environment' || tab === 'advanced') && envResults.length === 0 && !envChecking) {
       void refreshEnvironment()
     } else if (tab === 'storage' && !storageOverview && !storageLoading) {
       void refreshStorageOverview()
@@ -442,6 +406,74 @@ export function SettingsView({
       setTogglingExcludeGameId(null)
     }
   }
+
+  async function handleSetAutoSaveInterval(gameId: string, interval: number) {
+    setSavingIntervalGameId(gameId)
+    try {
+      const res = await window.moddeck.setD3dxAutoSaveInterval(gameId, interval)
+      if (!res.ok) {
+        onNotify(res.error || t('settings.notify.d3dxSaveFailed'), 'err')
+      } else {
+        setSaveStatus('saved')
+        if (savedBadgeTimerRef.current) clearTimeout(savedBadgeTimerRef.current)
+        savedBadgeTimerRef.current = setTimeout(() => setSaveStatus('idle'), 2000)
+        await refreshEnvironment()
+      }
+    } catch (error) {
+      onNotify(errorMessage(error), 'err')
+    } finally {
+      setSavingIntervalGameId(null)
+    }
+  }
+
+  async function handleSyncAutoSaveIntervalAll(interval: number) {
+    setSyncingIntervalAll(true)
+    try {
+      const res = await window.moddeck.setD3dxAutoSaveIntervalAll(interval)
+      if (!res.ok) {
+        onNotify(res.error || t('settings.notify.d3dxSaveFailed'), 'err')
+      } else {
+        onNotify(
+          t('settings.environment.syncAllSuccess', { count: res.updatedCount }),
+          'ok'
+        )
+        await refreshEnvironment()
+      }
+    } catch (error) {
+      onNotify(errorMessage(error), 'err')
+    } finally {
+      setSyncingIntervalAll(false)
+    }
+  }
+
+  const detectedReloadEntries = games
+    .filter((g) => Boolean(draft.games[g.id]?.modsPath?.trim()))
+    .map((g) => {
+      const env = envResults.find((item) => item.gameId === g.id)
+      const display = env?.reloadConfigDisplay?.trim()
+      if (!display) return null
+      return {
+        gameId: g.id,
+        shortName: getLocaleGameShortName(g, effectiveLocale),
+        display,
+        raw: env?.reloadConfigKey || display
+      }
+    })
+    .filter((entry): entry is NonNullable<typeof entry> => Boolean(entry))
+
+  const distinctReloadDisplays = Array.from(new Set(detectedReloadEntries.map((e) => e.display)))
+  const hasReloadMismatch = distinctReloadDisplays.length > 1
+  const reloadMismatchSummary = detectedReloadEntries
+    .map((e) => `${e.shortName} (${e.display})`)
+    .join(' · ')
+  const activeReloadEnv = envResults.find(
+    (item) => item.gameId === (draft.activeGameId || settings.activeGameId)
+  )
+  const activeReloadDisplay =
+    activeReloadEnv?.reloadConfigDisplay || distinctReloadDisplays[0] || 'F10'
+  const iniConfiguredCount = envResults.filter(
+    (item) => item.status === 'ok' || item.status === 'missing-line'
+  ).length
 
   function addIgnoredModDirFromInput() {
     const tokens = newIgnoredModDir
@@ -794,8 +826,12 @@ export function SettingsView({
                 <button className="btn ghost" onClick={() => void applyHotkey('Alt+\\')}>
                   {t('common.reset')}
                 </button>
-                <button className="btn ghost" onClick={() => void applyHotkey('')}>
-                  {t('common.disabled')}
+                <button
+                  className="btn ghost"
+                  disabled={!hotkeyDraft}
+                  onClick={() => void applyHotkey('')}
+                >
+                  {t('common.clear')}
                 </button>
                 <button className="btn ghost" onClick={() => window.moddeck.toggleOverlay()}>
                   {t('settings.general.testOverlay')}
@@ -864,21 +900,17 @@ export function SettingsView({
             <div className="setting-group-box">
               <div className="setting-group-header">
                 <span className="setting-group-title">{t('settings.advanced.reloadHotkeyLabel')}</span>
-                <span className="muted small">{t('settings.advanced.reloadHotkeyDesc')}</span>
+                <span className="muted small">{t('settings.advanced.reloadAutoDetectedDesc')}</span>
               </div>
               <div className="hotkey-row">
-                <input
-                  className="input hotkey-input"
-                  value={reloadHotkeyDraft}
-                  placeholder={t('settings.general.reloadHotkeyPlaceholder')}
-                  readOnly
-                  onKeyDown={captureReloadHotkey}
-                  onFocus={(event) => event.target.select()}
-                />
-                <button className="btn ghost" onClick={() => void applyReloadHotkey('F10')}>
-                  {t('common.reset')} (F10)
-                </button>
+                <div className="reload-detected-pill" title={activeReloadEnv?.reloadConfigKey || 'no_modifiers VK_F10'}>
+                  <code>{activeReloadDisplay}</code>
+                  {activeReloadEnv?.reloadConfigKey ? (
+                    <span className="muted small">({activeReloadEnv.reloadConfigKey})</span>
+                  ) : null}
+                </div>
                 <button
+                  type="button"
                   className="btn ghost"
                   onClick={() => {
                     void window.moddeck.reloadF10()
@@ -886,8 +918,23 @@ export function SettingsView({
                 >
                   {t('settings.general.testReload')}
                 </button>
+                <button
+                  type="button"
+                  className="btn ghost"
+                  onClick={() => setTab('environment')}
+                >
+                  <Icon name="box" size={14} />
+                  {t('settings.advanced.openEnvironmentTab')}
+                </button>
               </div>
-              {reloadHotkeyMessage ? <div className="hint" style={{ marginTop: '8px' }}>{reloadHotkeyMessage}</div> : null}
+              {hasReloadMismatch ? (
+                <div className="env-extra-warn small" style={{ marginTop: '10px' }}>
+                  <Icon name="info" size={14} />
+                  <span>
+                    {t('settings.advanced.reloadMismatchNotice', { summary: reloadMismatchSummary })}
+                  </span>
+                </div>
+              ) : null}
             </div>
 
             <div className="setting-group-box">
@@ -1008,67 +1055,6 @@ export function SettingsView({
                   </div>
                 </div>
               )}
-            </div>
-
-            <div className="setting-group-box">
-              <div className="setting-group-header">
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <span className="setting-group-title">{t('settings.general.autoSaveInterval')}</span>
-                  <span className="tag warning">{t('settings.general.autoSaveIntervalBadge')}</span>
-                </div>
-                <span className="muted small">
-                  {t('settings.general.autoSaveIntervalCurrent', { seconds: d3dxAutoSaveInterval === -1 ? (effectiveLocale === 'zh-CN' ? '已禁用定时' : 'Disabled') : `${d3dxAutoSaveInterval}s` })}
-                </span>
-              </div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginTop: '6px' }}>
-                <select
-                  className="select"
-                  style={{ flex: 1 }}
-                  value={d3dxAutoSaveInterval}
-                  onChange={async (e) => {
-                    const val = Number(e.target.value)
-                    setD3dxAutoSaveInterval(val)
-                    const gId = draft.activeGameId || settings.activeGameId
-                    if (gId) {
-                      setSaveStatus('saving')
-                      try {
-                        const res = await window.moddeck.setD3dxAutoSaveInterval(gId, val)
-                        if (res.ok) {
-                          setSaveStatus('saved')
-                          if (savedBadgeTimerRef.current) clearTimeout(savedBadgeTimerRef.current)
-                          savedBadgeTimerRef.current = setTimeout(() => setSaveStatus('idle'), 2000)
-                        } else {
-                          setSaveStatus('idle')
-                          onNotify(res.error || t('settings.notify.d3dxSaveFailed'), 'err')
-                        }
-                      } catch (err) {
-                        setSaveStatus('idle')
-                        onNotify(String(err), 'err')
-                      }
-                    }
-                  }}
-                >
-                  <option value={10}>{t('settings.general.autoSaveIntervalOpt10')}</option>
-                  <option value={30}>{t('settings.general.autoSaveIntervalOpt30')}</option>
-                  <option value={60}>{t('settings.general.autoSaveIntervalOpt60')}</option>
-                  <option value={-1}>{t('settings.general.autoSaveIntervalOptDisabled')}</option>
-                </select>
-                <button
-                  type="button"
-                  className="btn ghost small-btn"
-                  onClick={() => {
-                    void window.moddeck.reloadF10()
-                    onNotify(t('settings.notify.d3dxReloadSent'))
-                  }}
-                  title={t('settings.advanced.applyIntervalTooltip')}
-                >
-                  <Icon name="refresh" size={13} />
-                  <span>{t('settings.general.applyIntervalNow')}</span>
-                </button>
-              </div>
-              <div className="setting-group-desc">
-                💡 {t('settings.advanced.d3dxIntervalTip')}
-              </div>
             </div>
 
             <div className="setting-group-box">
@@ -1447,6 +1433,15 @@ export function SettingsView({
             ) : null}
           </div>
 
+          {hasReloadMismatch ? (
+            <div className="env-extra-warn small" style={{ marginBottom: '14px' }}>
+              <Icon name="info" size={14} />
+              <span>
+                {t('settings.environment.reloadMismatchBanner', { summary: reloadMismatchSummary })}
+              </span>
+            </div>
+          ) : null}
+
           <div className="env-game-list">
             {games.map((game) => {
               const configured = Boolean(draft.games[game.id]?.modsPath?.trim())
@@ -1548,6 +1543,54 @@ export function SettingsView({
                             ) : null}
                           </div>
                         </div>
+                      ) : null}
+                      {hasIniFile ? (
+                        <>
+                          <div className={`env-rule-row small ${hasReloadMismatch ? 'is-warn' : 'is-ok'}`}>
+                            <div className="row" style={{ gap: '8px', alignItems: 'center', minWidth: 0 }}>
+                              <span>{t('settings.environment.reloadConfigLabel')}:</span>
+                              <code>{env?.reloadConfigKey || t('settings.environment.reloadConfigDefault')}</code>
+                            </div>
+                            <span className={`chip${hasReloadMismatch ? '' : ' ok'}`}>
+                              {env?.reloadConfigDisplay || 'F10'}
+                            </span>
+                          </div>
+                          <div className="env-rule-row small">
+                            <span style={{ whiteSpace: 'nowrap' }}>
+                              {t('settings.environment.autoSaveIntervalLabel')}
+                            </span>
+                            <div className="row" style={{ gap: '6px', flexWrap: 'nowrap' }}>
+                              <select
+                                className="select env-interval-select"
+                                value={env?.autoSaveInterval ?? 60}
+                                disabled={savingIntervalGameId === game.id || syncingIntervalAll}
+                                onChange={(event) =>
+                                  void handleSetAutoSaveInterval(game.id, Number(event.target.value))
+                                }
+                              >
+                                <option value={10}>{t('settings.general.autoSaveIntervalOpt10')}</option>
+                                <option value={30}>{t('settings.general.autoSaveIntervalOpt30')}</option>
+                                <option value={60}>{t('settings.general.autoSaveIntervalOpt60')}</option>
+                                <option value={-1}>{t('settings.general.autoSaveIntervalOptDisabled')}</option>
+                              </select>
+                              {iniConfiguredCount >= 2 ? (
+                                <button
+                                  type="button"
+                                  className="btn ghost tiny-btn"
+                                  disabled={syncingIntervalAll || savingIntervalGameId === game.id}
+                                  onClick={() =>
+                                    void handleSyncAutoSaveIntervalAll(env?.autoSaveInterval ?? 60)
+                                  }
+                                >
+                                  <Icon name="refresh" size={12} />
+                                  {syncingIntervalAll
+                                    ? t('common.processing')
+                                    : t('settings.environment.syncAllGames')}
+                                </button>
+                              ) : null}
+                            </div>
+                          </div>
+                        </>
                       ) : null}
                       {env?.shaderFixes && env.shaderFixes.fileCount > 0 ? (
                         <div className="env-extra-warn small">
@@ -2424,7 +2467,7 @@ export function SettingsView({
         >
           <div className="danger-confirm-dialog">
             <p>
-              {t('settings.modals.f10WarningDesc1', { hotkey: draft.ui.reloadHotkey || 'F10' })}
+              {t('settings.modals.f10WarningDesc1', { hotkey: activeReloadDisplay })}
             </p>
             <p className="muted small">
               {t('settings.modals.f10WarningDesc2')}
@@ -2464,7 +2507,7 @@ export function SettingsView({
               {t('settings.modals.disablePresetReloadDesc1')}
             </p>
             <p className="muted small">
-              {t('settings.modals.disablePresetReloadDesc2', { hotkey: draft.ui.reloadHotkey || 'F10' })}
+              {t('settings.modals.disablePresetReloadDesc2', { hotkey: activeReloadDisplay })}
             </p>
           </div>
         </Modal>

@@ -267,6 +267,10 @@ pub struct ModHotkey {
     pub key_type: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hint_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -618,6 +622,22 @@ pub struct EnvironmentCheck {
     pub shader_cache: Option<EnvironmentShaderCacheInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shader_fixes: Option<EnvironmentShaderFixesInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_save_interval: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reload_config_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reload_config_display: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncAutoSaveIntervalResult {
+    pub ok: bool,
+    pub updated_count: usize,
+    pub skipped_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -995,6 +1015,8 @@ pub struct ConflictAuditModLocation {
     pub section: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snippet: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unguarded: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1003,6 +1025,10 @@ pub struct GameConflictAuditItem {
     pub id: String,
     pub severity: String,
     pub category: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hotkey: Option<String>,
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,

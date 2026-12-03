@@ -7,7 +7,7 @@ import type {
   ModStaticAnalysis,
   ModVariantPreset
 } from '../../../shared/types'
-import { formatDate, isReservedDefaultPresetName } from '../utils'
+import { errorMessage, formatDate, isReservedDefaultPresetName } from '../utils'
 import { D3dxSyncBanner } from './D3dxSyncBanner'
 import { Icon } from './Icon'
 import { Modal } from './Modal'
@@ -737,7 +737,31 @@ export function ModDetailsPanel({
                         <code>{hotkey.key}</code>
                         {badge ? <em className="hotkey-hint-badge">{badge}</em> : null}
                       </div>
-                      <span className="muted">{hotkey.section}</span>
+                      <div className="detail-hotkey-right">
+                        <span className="muted">{hotkey.section}</span>
+                        {hotkey.sourceFile ? (
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            title={`${t('audit.openIniFile')}: ${hotkey.sourceFile}${hotkey.line ? `:${hotkey.line}` : ''}`}
+                            onClick={() =>
+                              void window.moddeck
+                                .openModIniFile(
+                                  gameId,
+                                  details.characterFolder,
+                                  details.folderName,
+                                  hotkey.sourceFile!
+                                )
+                                .then((res) => {
+                                  if (!res.ok) onNotify?.(res.error || t('common.operationFailed'), 'err')
+                                })
+                                .catch((err) => onNotify?.(errorMessage(err), 'err'))
+                            }
+                          >
+                            <Icon name="fileText" size={12} />
+                          </button>
+                        ) : null}
+                      </div>
                     </div>
                   )
                 })}
@@ -752,7 +776,26 @@ export function ModDetailsPanel({
             ) : (
               <div className="detail-ini">
                 {details.iniFiles.slice(0, 40).map((file) => (
-                  <code key={file}>{file}</code>
+                  <code
+                    key={file}
+                    className="clickable-ini-chip"
+                    title={`${t('audit.openIniFile')}: ${file}`}
+                    onClick={() =>
+                      void window.moddeck
+                        .openModIniFile(
+                          gameId,
+                          details.characterFolder,
+                          details.folderName,
+                          file
+                        )
+                        .then((res) => {
+                          if (!res.ok) onNotify?.(res.error || t('common.operationFailed'), 'err')
+                        })
+                        .catch((err) => onNotify?.(errorMessage(err), 'err'))
+                    }
+                  >
+                    {file}
+                  </code>
                 ))}
               </div>
             )}
