@@ -332,7 +332,11 @@ export interface ModDeckApi {
   setCacheShaders(gameId: GameId, enabled: boolean): Promise<ToggleResult>
   setExcludeDisabledRule(gameId: GameId, enabled: boolean): Promise<ToggleResult>
   getInstallMode(): Promise<InstallModeInfo>
-  checkAppUpdate(mirrorMode?: string, customMirror?: string): Promise<UpdateCheckResult>
+  checkAppUpdate(
+    mirrorMode?: string,
+    customMirror?: string,
+    includePrereleases?: boolean
+  ): Promise<UpdateCheckResult>
   installAppUpdate(assetUrl: string, assetName: string, expectedSize?: number): Promise<UpdateInstallResult>
   auditGameConflicts(gameId: GameId): Promise<GameConflictAuditReport>
   exportConflictAuditReport(gameId: GameId, report: GameConflictAuditReport): Promise<ExportPresetResult>

@@ -111,39 +111,13 @@ export function ConflictAuditModal({
     }
   }
 
-  async function handleExport() {
-    if (!report) return
-    setExporting(true)
-    try {
-      const res = await window.moddeck.exportConflictAuditReport(game.id, report)
-      if (res.ok && res.filePath) {
-        onNotify(t('audit.exportSuccess', { path: res.filePath }), 'ok')
-      }
-    } catch (error) {
-      onNotify(errorMessage(error), 'err')
-    } finally {
-      setExporting(false)
-    }
-  }
-
-  async function handleCopyMarkdown() {
-    if (!report) return
-    setCopyingMd(true)
-    try {
-      const md = await window.moddeck.formatConflictAuditMarkdown(game.id, report)
-      await navigator.clipboard.writeText(md)
-      onNotify(t('audit.copyMarkdownSuccess'), 'ok')
-    } catch (error) {
-      onNotify(errorMessage(error) || t('audit.copyMarkdownFailed'), 'err')
-    } finally {
-      setCopyingMd(false)
-    }
-  }
-
   const items = report?.items || []
   const charScopedItems = charFilter
     ? items.filter((item) => item.locations.some((loc) => loc.characterFolder === charFilter))
     : items
+  const scopedHighCount = charScopedItems.filter((item) => item.severity === 'high').length
+  const scopedWarnCount = charScopedItems.filter((item) => item.severity === 'warning').length
+  const scopedInfoCount = charScopedItems.filter((item) => item.severity === 'info').length
   const hotkeyCount = charScopedItems.filter((item) => item.category === 'hotkey-collision').length
   const registerCount = charScopedItems.filter((item) => item.category === 'iniparams-contention').length
   const renderCount = charScopedItems.length - hotkeyCount - registerCount
@@ -159,6 +133,53 @@ export function ConflictAuditModal({
       (catFilter === 'render' && !isHotkey && !isRegister)
     return matchesSeverity && matchesCategory
   })
+
+  const isFiltered = filter !== 'all' || catFilter !== 'all' || Boolean(charFilter)
+
+  function buildExportReport(): GameConflictAuditReport | null {
+    if (!report) return null
+    if (!isFiltered) return report
+    return {
+      ...report,
+      items: visibleItems,
+      summary: {
+        high: visibleItems.filter((item) => item.severity === 'high').length,
+        warning: visibleItems.filter((item) => item.severity === 'warning').length,
+        info: visibleItems.filter((item) => item.severity === 'info').length
+      }
+    }
+  }
+
+  async function handleExport() {
+    const payload = buildExportReport()
+    if (!payload) return
+    setExporting(true)
+    try {
+      const res = await window.moddeck.exportConflictAuditReport(game.id, payload)
+      if (res.ok && res.filePath) {
+        onNotify(t('audit.exportSuccess', { path: res.filePath }), 'ok')
+      }
+    } catch (error) {
+      onNotify(errorMessage(error), 'err')
+    } finally {
+      setExporting(false)
+    }
+  }
+
+  async function handleCopyMarkdown() {
+    const payload = buildExportReport()
+    if (!payload) return
+    setCopyingMd(true)
+    try {
+      const md = await window.moddeck.formatConflictAuditMarkdown(game.id, payload)
+      await navigator.clipboard.writeText(md)
+      onNotify(t('audit.copyMarkdownSuccess'), 'ok')
+    } catch (error) {
+      onNotify(errorMessage(error) || t('audit.copyMarkdownFailed'), 'err')
+    } finally {
+      setCopyingMd(false)
+    }
+  }
 
   const shouldCollapseCrossCharHotkeys = filter === 'all' && catFilter === 'all' && !charFilter
 
@@ -296,18 +317,24 @@ export function ConflictAuditModal({
           <button
             className="btn ghost"
             onClick={() => void handleCopyMarkdown()}
-            disabled={!report || loading || copyingMd}
+            disabled={!report || loading || copyingMd || visibleItems.length === 0}
+            title={isFiltered ? t('audit.exportFilteredTip') : t('audit.exportAllTip')}
           >
             <Icon name="fileText" size={14} />
-            {t('audit.copyMarkdown')}
+            {isFiltered
+              ? t('audit.copyMarkdownFiltered', { count: visibleItems.length })
+              : t('audit.copyMarkdown')}
           </button>
           <button
             className="btn ghost"
             onClick={() => void handleExport()}
-            disabled={!report || loading || exporting}
+            disabled={!report || loading || exporting || visibleItems.length === 0}
+            title={isFiltered ? t('audit.exportFilteredTip') : t('audit.exportAllTip')}
           >
             <Icon name="download" size={14} />
-            {t('audit.exportReport')}
+            {isFiltered
+              ? t('audit.exportReportFiltered', { count: visibleItems.length })
+              : t('audit.exportReport')}
           </button>
           <button className="btn ghost" onClick={() => void runAudit()} disabled={loading}>
             <Icon name="refresh" size={14} />
@@ -338,28 +365,28 @@ export function ConflictAuditModal({
                 className={`chip-btn${filter === 'all' ? ' active' : ''}`}
                 onClick={() => setFilter('all')}
               >
-                {t('common.all')} ({report.items.length})
+                {t('common.all')} ({charScopedItems.length})
               </button>
               <button
                 type="button"
                 className={`chip-btn${filter === 'high' ? ' active' : ''}`}
                 onClick={() => setFilter('high')}
               >
-                {t('audit.severityHigh')} ({report.summary.high})
+                {t('audit.severityHigh')} ({scopedHighCount})
               </button>
               <button
                 type="button"
                 className={`chip-btn${filter === 'warning' ? ' active' : ''}`}
                 onClick={() => setFilter('warning')}
               >
-                {t('audit.severityWarning')} ({report.summary.warning})
+                {t('audit.severityWarning')} ({scopedWarnCount})
               </button>
               <button
                 type="button"
                 className={`chip-btn${filter === 'info' ? ' active' : ''}`}
                 onClick={() => setFilter('info')}
               >
-                {t('audit.severityInfo')} ({report.summary.info})
+                {t('audit.severityInfo')} ({scopedInfoCount})
               </button>
             </div>
           </div>

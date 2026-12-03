@@ -21,7 +21,10 @@ export function CharacterCard({
   accent?: string
   conflict?: CharacterConflictSummary
   onOpen: () => void
-  onOpenConflictAudit?: (characterFolder: string, category: 'render' | 'hotkeys') => void
+  onOpenConflictAudit?: (
+    characterFolder: string,
+    category: 'all' | 'render' | 'registers' | 'hotkeys'
+  ) => void
   draggable?: boolean
   dragging?: boolean
   onDragStart?: (event: DragEvent<HTMLDivElement>) => void
@@ -47,16 +50,27 @@ export function CharacterCard({
   }
   const conflictTip = summaryParts.length > 0 ? summaryParts.join(' · ') : undefined
 
+  const crossNonRegCount = conflict?.crossRenderNonRegCount ?? 0
+  const crossRegCount = conflict?.crossRegisterCount ?? 0
+  const crossTargetCategory: 'all' | 'render' | 'registers' =
+    crossNonRegCount > 0 && crossRegCount > 0
+      ? 'all'
+      : crossRegCount > 0
+        ? 'registers'
+        : 'render'
+
+  const crossTipKey =
+    conflict?.crossRenderSeverity === 'high'
+      ? 'audit.badgeCrossHighTip'
+      : crossNonRegCount === 0 && crossRegCount > 0
+        ? 'audit.badgeCrossRegWarnTip'
+        : 'audit.badgeCrossWarnTip'
+
   const crossTip = conflict?.crossRenderSeverity
-    ? t(
-        conflict.crossRenderSeverity === 'high'
-          ? 'audit.badgeCrossHighTip'
-          : 'audit.badgeCrossWarnTip',
-        {
-          count: crossTotal,
-          sample: conflict.crossRenderSamples[0] || ''
-        }
-      )
+    ? t(crossTipKey, {
+        count: crossTotal,
+        sample: conflict.crossRenderSamples[0] || ''
+      })
     : undefined
 
   const hotkeyTip = conflict?.hotkeyScope
@@ -74,7 +88,10 @@ export function CharacterCard({
     }
   }
 
-  function handleBadgeClick(event: MouseEvent<HTMLButtonElement>, category: 'render' | 'hotkeys') {
+  function handleBadgeClick(
+    event: MouseEvent<HTMLButtonElement>,
+    category: 'all' | 'render' | 'registers' | 'hotkeys'
+  ) {
     event.stopPropagation()
     onOpenConflictAudit?.(character.folder, category)
   }
@@ -115,16 +132,18 @@ export function CharacterCard({
             <button
               type="button"
               className={`conflict-badge-dot sev-${conflict.crossRenderSeverity}`}
-              data-tip={crossTip}
+              title={crossTip}
+              data-tooltip-instant="true"
               aria-label={crossTip}
-              onClick={(event) => handleBadgeClick(event, 'render')}
+              onClick={(event) => handleBadgeClick(event, crossTargetCategory)}
             />
           ) : null}
           {conflict.hotkeyScope ? (
             <button
               type="button"
               className={`conflict-hotkey-badge scope-${conflict.hotkeyScope}`}
-              data-tip={hotkeyTip}
+              title={hotkeyTip}
+              data-tooltip-instant="true"
               aria-label={hotkeyTip}
               onClick={(event) => handleBadgeClick(event, 'hotkeys')}
             >

@@ -495,7 +495,8 @@ export function SettingsView({
     try {
       const res = await window.moddeck.checkAppUpdate(
         draft.ui.updateMirrorMode || 'direct',
-        draft.ui.updateCustomMirror || ''
+        draft.ui.updateCustomMirror || '',
+        draft.ui.includePrereleases === true
       )
       setUpdateResult(res)
       if (!res.ok && res.error) {
@@ -509,7 +510,7 @@ export function SettingsView({
   }
 
   async function handleInstallUpdate() {
-    if (!updateResult?.ok || !updateResult.hasUpdate) return
+    if (!updateResult?.ok) return
     const targetUrl = updateResult.mirroredAssetUrl || updateResult.assetUrl
     const assetName = updateResult.assetName
     if (!targetUrl || !assetName) return
@@ -2226,7 +2227,7 @@ export function SettingsView({
               </div>
             ) : null}
 
-            <label className="check-row-card" style={{ marginBottom: '14px' }}>
+            <label className="check-row-card" style={{ marginBottom: '10px' }}>
               <input
                 type="checkbox"
                 checked={draft.ui.autoCheckUpdates === true}
@@ -2236,6 +2237,23 @@ export function SettingsView({
                 <div style={{ fontWeight: 600, color: '#f1f5f9' }}>{t('settings.about.autoCheckLabel')}</div>
                 <div className="muted small" style={{ marginTop: '2px' }}>
                   {t('settings.about.autoCheckDesc')}
+                </div>
+              </div>
+            </label>
+
+            <label className="check-row-card" style={{ marginBottom: '14px' }}>
+              <input
+                type="checkbox"
+                checked={draft.ui.includePrereleases === true}
+                onChange={(e) => {
+                  updateUi({ includePrereleases: e.target.checked })
+                  setUpdateResult(null)
+                }}
+              />
+              <div>
+                <div style={{ fontWeight: 600, color: '#f1f5f9' }}>{t('settings.about.includePrereleasesLabel')}</div>
+                <div className="muted small" style={{ marginTop: '2px' }}>
+                  {t('settings.about.includePrereleasesDesc')}
                 </div>
               </div>
             </label>
@@ -2261,6 +2279,21 @@ export function SettingsView({
                   {installingUpdate
                     ? t('settings.about.installingUpdateBtn')
                     : t('settings.about.installUpdateBtn')}
+                </button>
+              ) : updateResult?.ok && !updateResult.hasUpdate && (updateResult.mirroredAssetUrl || updateResult.assetUrl) ? (
+                <button
+                  type="button"
+                  className="btn ghost"
+                  disabled={installingUpdate || checkingUpdate}
+                  title={t('settings.about.reinstallTooltip', {
+                    version: updateResult.latestVersion || updateResult.currentVersion
+                  })}
+                  onClick={() => void handleInstallUpdate()}
+                >
+                  <Icon name="download" size={15} />
+                  {installingUpdate
+                    ? t('settings.about.installingUpdateBtn')
+                    : t('settings.about.reinstallBtn')}
                 </button>
               ) : null}
               {updateResult?.releaseUrl ? (
@@ -2305,7 +2338,7 @@ export function SettingsView({
                     </span>
                   ) : null}
                 </div>
-                {updateResult.hasUpdate && updateResult.assetName ? (
+                {updateResult.assetName ? (
                   <div className="muted small" style={{ marginTop: '6px' }}>
                     <code>{updateResult.assetName}</code>
                     {updateResult.assetSize ? ` · ${formatBytes(updateResult.assetSize)}` : ''}

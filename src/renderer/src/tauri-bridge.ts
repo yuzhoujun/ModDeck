@@ -382,10 +382,11 @@ export function ensureTauriBridge(): void {
     setExcludeDisabledRule: (gameId, enabled) =>
       invoke<ToggleResult>('set_exclude_disabled_rule', { gameId, enabled }),
     getInstallMode: () => invoke<InstallModeInfo>('get_install_mode'),
-    checkAppUpdate: (mirrorMode, customMirror) =>
+    checkAppUpdate: (mirrorMode, customMirror, includePrereleases) =>
       invoke<UpdateCheckResult>('check_app_update', {
         mirrorMode: mirrorMode ?? null,
-        customMirror: customMirror ?? null
+        customMirror: customMirror ?? null,
+        includePrereleases: includePrereleases ?? null
       }),
     installAppUpdate: (assetUrl, assetName, expectedSize) =>
       invoke<UpdateInstallResult>('install_app_update', {

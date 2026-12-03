@@ -2120,12 +2120,14 @@ async fn check_app_update(
     state: State<'_, AppState>,
     mirror_mode: Option<String>,
     custom_mirror: Option<String>,
+    include_prereleases: Option<bool>,
 ) -> Result<UpdateCheckResult, String> {
-    let (cfg_mode, cfg_custom, is_en) = {
+    let (cfg_mode, cfg_custom, cfg_include_pre, is_en) = {
         let guard = state.0.lock().expect("state lock");
         (
             guard.settings.ui.update_mirror_mode.clone(),
             guard.settings.ui.update_custom_mirror.clone(),
+            guard.settings.ui.include_prereleases,
             is_non_zh_effective_locale(&guard.settings.ui.language),
         )
     };
@@ -2134,9 +2136,10 @@ async fn check_app_update(
         .filter(|s| !s.is_empty())
         .unwrap_or(cfg_mode);
     let custom = custom_mirror.unwrap_or(cfg_custom);
+    let allow_pre = include_prereleases.unwrap_or(cfg_include_pre);
 
     tauri::async_runtime::spawn_blocking(move || {
-        updater::check_for_updates(&mode, &custom, is_en)
+        updater::check_for_updates(&mode, &custom, allow_pre, is_en)
     })
     .await
     .map_err(|e| format!("Update check task failed: {e}"))

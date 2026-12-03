@@ -4,6 +4,7 @@ import App from './App'
 import { OverlayApp } from './OverlayApp'
 import { OverlayDetailApp } from './OverlayDetailApp'
 import { I18nProvider } from './i18n'
+import { GlobalTooltip } from './components/GlobalTooltip'
 import { ensureTauriBridge } from './tauri-bridge'
 import './styles.css'
 
@@ -22,5 +23,6 @@ ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
     ) : (
       <App />
     )}
+    <GlobalTooltip />
   </I18nProvider>
 )

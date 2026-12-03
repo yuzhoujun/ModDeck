@@ -52,6 +52,7 @@ export interface UiSettings {
   updateMirrorMode?: 'direct' | 'ghfast' | 'ghproxy' | 'custom' | string
   updateCustomMirror?: string
   autoCheckUpdates?: boolean
+  includePrereleases?: boolean
   ignoredUpdateVersion?: string
   postReloadSyncDelay?: number
   recentModCount: number
@@ -504,6 +505,8 @@ export interface CharacterConflictSummary {
   crossRenderSeverity?: 'high' | 'warning'
   crossRenderHighCount: number
   crossRenderWarnCount: number
+  crossRenderNonRegCount: number
+  crossRegisterCount: number
   crossRenderSamples: string[]
   hotkeyScope?: 'intra' | 'cross'
   intraHotkeyCount: number

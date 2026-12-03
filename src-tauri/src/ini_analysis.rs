@@ -1013,6 +1013,38 @@ fn parse_high_register(dim: &str, num_str: &str) -> Option<String> {
     }
 }
 
+fn register_sort_key(reg: &str) -> (u16, u8) {
+    let bytes = reg.as_bytes();
+    let dim_rank = match bytes.first().copied().map(|b| b.to_ascii_lowercase()) {
+        Some(b'x') => 0,
+        Some(b'y') => 1,
+        Some(b'z') => 2,
+        Some(b'w') => 3,
+        _ => 4,
+    };
+    let num = reg
+        .get(1..)
+        .and_then(|s| s.parse::<u16>().ok())
+        .unwrap_or(u16::MAX);
+    (num, dim_rank)
+}
+
+fn summarize_register_list(regs: &[String], max_shown: usize) -> String {
+    if regs.is_empty() {
+        return String::new();
+    }
+    let mut sorted = regs.to_vec();
+    sorted.sort_by(|a, b| register_sort_key(a).cmp(&register_sort_key(b)).then_with(|| a.cmp(b)));
+    sorted.dedup();
+    let cap = max_shown.max(1);
+    if sorted.len() <= cap {
+        sorted.join(", ")
+    } else {
+        let head = sorted[..cap].join(", ");
+        format!("{head} +{}", sorted.len() - cap)
+    }
+}
+
 fn parse_version_tuple(raw: &str) -> Vec<u32> {
     raw.split('.')
         .filter_map(|part| part.trim().parse::<u32>().ok())
@@ -1653,30 +1685,83 @@ pub fn audit_game_mods_conflicts(
                 }
             }
         }
-        for (reg, (loc, via_sec)) in &unguarded_present_regs {
+        if !unguarded_present_regs.is_empty() {
+            let mut sorted_regs: Vec<String> = unguarded_present_regs.keys().cloned().collect();
+            sorted_regs
+                .sort_by(|a, b| register_sort_key(a).cmp(&register_sort_key(b)).then_with(|| a.cmp(b)));
+
+            // Consolidate unguarded [Present] register writes per (file, section) so one mod does not flood the list.
+            let mut by_sec: HashMap<(String, String), (ConflictAuditModLocation, Vec<String>)> =
+                HashMap::new();
+            for (reg, (loc, via_sec)) in &unguarded_present_regs {
+                let key = (loc.file.clone(), via_sec.clone());
+                let entry = by_sec
+                    .entry(key)
+                    .or_insert_with(|| (loc.clone(), Vec::new()));
+                if loc.line < entry.0.line {
+                    entry.0 = loc.clone();
+                }
+                entry.1.push(reg.clone());
+            }
+            let mut consolidated_locs: Vec<ConflictAuditModLocation> = by_sec
+                .into_values()
+                .map(|(mut loc, regs)| {
+                    loc.snippet = Some(summarize_register_list(&regs, 6));
+                    loc
+                })
+                .collect();
+            consolidated_locs.sort_by(|a, b| a.file.cmp(&b.file).then_with(|| a.line.cmp(&b.line)));
+
+            let reg_short = summarize_register_list(&sorted_regs, 4);
+            let reg_detail = summarize_register_list(&sorted_regs, 12);
+            let section_hint = consolidated_locs
+                .first()
+                .and_then(|l| l.section.as_deref())
+                .unwrap_or("Present");
+
             items.push(GameConflictAuditItem {
                 id: format!(
-                    "iniparams:present-unguarded:{}/{}:{reg}",
+                    "iniparams:present-unguarded:{}/{}",
                     unit.character_folder, unit.folder_name
                 ),
                 severity: "warning".to_string(),
                 category: "iniparams-contention".to_string(),
                 scope: Some("cross".to_string()),
                 hotkey: None,
-                register: Some(reg.clone()),
-                message: if is_en {
-                    format!("{} writes global IniParam {reg} in [Present] without guard", unit.name)
+                register: Some(reg_short.clone()),
+                message: if sorted_regs.len() == 1 {
+                    if is_en {
+                        format!(
+                            "{} writes global IniParam {} in [Present] without guard",
+                            unit.name, sorted_regs[0]
+                        )
+                    } else {
+                        format!(
+                            "{} 在 [Present] 链中无条件写入全局寄存器 {}",
+                            unit.name, sorted_regs[0]
+                        )
+                    }
+                } else if is_en {
+                    format!(
+                        "{} writes {} global IniParams in [Present] without guard",
+                        unit.name,
+                        sorted_regs.len()
+                    )
                 } else {
-                    format!("{} 在 [Present] 链中无条件写入全局寄存器 {reg}", unit.name)
+                    format!(
+                        "{} 在 [Present] 链中无条件写入 {} 个全局寄存器",
+                        unit.name,
+                        sorted_regs.len()
+                    )
                 },
                 detail: Some(if is_en {
-                    format!("[{via_sec}] writes {reg} without an enclosing $object_detected / $active condition, which runs every frame even when the mod target is absent.")
+                    format!("[{section_hint}] writes {reg_detail} without an enclosing $object_detected / $active condition, running every frame even when the mod target is absent.")
                 } else {
-                    format!("[{via_sec}] 写入 {reg} 时缺少 $object_detected / $active 条件门控，未触发该对象时也会每帧执行并可能覆盖其它 Mod 寄存器。")
+                    format!("[{section_hint}] 等段写入 {reg_detail} 时缺少 $object_detected / $active 条件门控，未触发该对象时也会每帧执行并可能覆盖其它 Mod 寄存器。")
                 }),
                 hash: None,
                 filter_index: None,
-                locations: vec![loc.clone()],
+                locations: consolidated_locs,
             });
         }
 
@@ -2184,6 +2269,20 @@ pub fn audit_game_mods_conflicts(
         }
     }
 
+    #[derive(Hash, PartialEq, Eq)]
+    struct RegContentionGroupKey {
+        severity: String,
+        scope: String,
+        mod_keys: Vec<String>,
+    }
+
+    struct RegContentionGroup {
+        has_risky_write: bool,
+        regs: Vec<String>,
+        mod_locs: HashMap<String, ConflictAuditModLocation>,
+    }
+
+    let mut reg_groups: HashMap<RegContentionGroupKey, RegContentionGroup> = HashMap::new();
     for (reg, accesses) in reg_map {
         let mut seen = HashSet::new();
         let mut deduped: Vec<RegModAccess> = Vec::new();
@@ -2208,32 +2307,110 @@ pub fn audit_game_mods_conflicts(
         } else {
             "info"
         };
-        let detail = if is_en {
-            if scope == "intra" {
-                format!("Multiple enabled mods for the same character read/write global register {reg}, which will collide whenever this character is rendered.")
-            } else if has_risky_write {
-                format!("An active mod writes global register {reg} unconditionally (or via post CustomShader) while another mod accesses {reg}; shared register state may leak across characters.")
-            } else {
-                format!("Multiple characters' mods access global register {reg} under conditional paths; only conflicts if affected characters are active concurrently.")
-            }
-        } else if scope == "intra" {
-            format!("同一角色下多个已启用 Mod 同时读写全局寄存器 {reg}，同场渲染时必然互相覆盖。")
-        } else if has_risky_write {
-            format!("存在 Mod 在 [Present] 无门控或 post CustomShader 中写入全局寄存器 {reg}，可能与其它读取/写入 {reg} 的 Mod 串值。")
-        } else {
-            format!("多个跨角色 Mod 共同使用全局寄存器 {reg}（均有条件分支限制，仅多名对应角色同场渲染时可能相互影响）。")
-        };
-        items.push(GameConflictAuditItem {
-            id: format!("iniparams:contention:{reg}"),
+        let mut mod_keys: Vec<String> = deduped
+            .iter()
+            .map(|a| format!("{}/{}", a.loc.character_folder, a.loc.folder_name))
+            .collect();
+        mod_keys.sort();
+        mod_keys.dedup();
+
+        let group_key = RegContentionGroupKey {
             severity: severity.to_string(),
-            category: "iniparams-contention".to_string(),
-            scope: Some(scope),
-            hotkey: None,
-            register: Some(reg.clone()),
-            message: if is_en {
-                format!("Global IniParam register contention: {reg} ({} mods)", locs.len())
+            scope,
+            mod_keys,
+        };
+        let group = reg_groups.entry(group_key).or_insert_with(|| RegContentionGroup {
+            has_risky_write,
+            regs: Vec::new(),
+            mod_locs: HashMap::new(),
+        });
+        group.has_risky_write = group.has_risky_write || has_risky_write;
+        group.regs.push(reg);
+        for acc in deduped {
+            let mod_key = format!("{}/{}", acc.loc.character_folder, acc.loc.folder_name);
+            match group.mod_locs.get_mut(&mod_key) {
+                None => {
+                    group.mod_locs.insert(mod_key, acc.loc);
+                }
+                Some(prev) => {
+                    if acc.loc.unguarded == Some(true) {
+                        prev.unguarded = Some(true);
+                    }
+                    if acc.loc.line > 0 && (prev.line == 0 || acc.loc.line < prev.line) {
+                        let keep_unguarded = prev.unguarded;
+                        *prev = acc.loc;
+                        if keep_unguarded == Some(true) {
+                            prev.unguarded = Some(true);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    for (key, mut group) in reg_groups {
+        group
+            .regs
+            .sort_by(|a, b| register_sort_key(a).cmp(&register_sort_key(b)).then_with(|| a.cmp(b)));
+        group.regs.dedup();
+        let reg_short = summarize_register_list(&group.regs, 4);
+        let reg_detail = summarize_register_list(&group.regs, 10);
+        let snippet_regs = summarize_register_list(&group.regs, 6);
+
+        let mut locs: Vec<ConflictAuditModLocation> = key
+            .mod_keys
+            .iter()
+            .filter_map(|mk| {
+                group.mod_locs.remove(mk).map(|mut l| {
+                    l.snippet = Some(snippet_regs.clone());
+                    l
+                })
+            })
+            .collect();
+        locs.sort_by(|a, b| {
+            a.character_folder
+                .cmp(&b.character_folder)
+                .then_with(|| a.folder_name.cmp(&b.folder_name))
+        });
+
+        let item_id = if group.regs.len() == 1 {
+            format!("iniparams:contention:{}", group.regs[0])
+        } else {
+            format!(
+                "iniparams:contention:{}-n{}:{}",
+                group.regs[0],
+                group.regs.len(),
+                key.mod_keys.join("|")
+            )
+        };
+
+        let detail = if is_en {
+            if key.scope == "intra" {
+                format!("Multiple enabled mods for the same character read/write global register(s) {reg_detail}, which will collide whenever this character is rendered.")
+            } else if group.has_risky_write {
+                format!("An active mod writes global register(s) {reg_detail} unconditionally (or via post CustomShader) while another mod accesses them; shared register state may leak across characters.")
             } else {
-                format!("全局 IniParams 寄存器复用/竞争：{reg}（涉及 {} 个 Mod）", locs.len())
+                format!("Multiple characters' mods access global register(s) {reg_detail} under conditional paths; only conflicts if affected characters are active concurrently.")
+            }
+        } else if key.scope == "intra" {
+            format!("同一角色下多个已启用 Mod 同时读写全局寄存器 {reg_detail}，同场渲染时必然互相覆盖。")
+        } else if group.has_risky_write {
+            format!("存在 Mod 在 [Present] 无门控或 post CustomShader 中写入全局寄存器 {reg_detail}，可能与其它读取/写入这些寄存器的 Mod 串值。")
+        } else {
+            format!("多个跨角色 Mod 共同使用全局寄存器 {reg_detail}（均有条件分支限制，仅多名对应角色同场渲染时可能相互影响）。")
+        };
+
+        items.push(GameConflictAuditItem {
+            id: item_id,
+            severity: key.severity,
+            category: "iniparams-contention".to_string(),
+            scope: Some(key.scope),
+            hotkey: None,
+            register: Some(reg_short.clone()),
+            message: if is_en {
+                format!("Global IniParam register contention: {reg_short} ({} mods)", locs.len())
+            } else {
+                format!("全局 IniParams 寄存器复用/竞争：{reg_short}（涉及 {} 个 Mod）", locs.len())
             },
             detail: Some(detail),
             hash: None,
@@ -2686,7 +2863,7 @@ mod tests {
             fs::create_dir_all(d).unwrap();
         }
 
-        // ModA: unguarded [Present] write to x120, same-char x130 write, small unguarded skip, legacy record_bones_cs, version check, oversized dds
+        // ModA: unguarded [Present] writes to x120 & y120, same-char x130 write, small unguarded skip, legacy record_bones_cs, version check, oversized dds
         fs::write(
             mod_a.join("a.ini"),
             concat!(
@@ -2694,6 +2871,7 @@ mod tests {
                 "global $required_efmi_version = 0.3.0\r\n",
                 "[Present]\r\n",
                 "x120 = 1\r\n",
+                "y120 = 2\r\n",
                 "[TextureOverrideTiny]\r\n",
                 "hash = 11223344\r\n",
                 "match_index_count = 6\r\n",
@@ -2720,10 +2898,10 @@ mod tests {
         )
         .unwrap();
 
-        // ModC (cross-character Endmin): reads x120 -> contention with ModA's unguarded Present write
+        // ModC (cross-character Endmin): reads x120 and y120 -> consolidated contention with ModA
         fs::write(
             mod_c.join("c.ini"),
-            "[CommandListCheck]\nif x120 == 1\nendif\n",
+            "[CommandListCheck]\nif x120 == 1 && y120 == 2\nendif\n",
         )
         .unwrap();
 
@@ -2754,14 +2932,27 @@ mod tests {
             true,
         );
 
-        assert!(report
+        let present_items: Vec<_> = report
             .items
             .iter()
-            .any(|i| i.id == "iniparams:present-unguarded:Perlica/ModA:x120" && i.severity == "warning"));
-        assert!(report
+            .filter(|i| i.id == "iniparams:present-unguarded:Perlica/ModA")
+            .collect();
+        assert_eq!(present_items.len(), 1);
+        assert_eq!(present_items[0].severity, "warning");
+        assert_eq!(present_items[0].register.as_deref(), Some("x120, y120"));
+
+        let xy_contention: Vec<_> = report
             .items
             .iter()
-            .any(|i| i.id == "iniparams:contention:x120" && i.severity == "warning" && i.register.as_deref() == Some("x120")));
+            .filter(|i| {
+                i.category == "iniparams-contention"
+                    && i.id.starts_with("iniparams:contention:x120-n2:")
+            })
+            .collect();
+        assert_eq!(xy_contention.len(), 1);
+        assert_eq!(xy_contention[0].severity, "warning");
+        assert_eq!(xy_contention[0].register.as_deref(), Some("x120, y120"));
+
         assert!(report
             .items
             .iter()

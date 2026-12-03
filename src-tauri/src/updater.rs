@@ -35,6 +35,7 @@ struct GitHubAsset {
 struct GitHubRelease {
     tag_name: String,
     #[serde(default)]
+    #[allow(dead_code)]
     prerelease: bool,
     #[serde(default)]
     draft: bool,
@@ -308,9 +309,9 @@ fn build_fallback_asset(version: &str, install_mode: &str) -> (String, String) {
 
 fn fetch_github_release(
     agent: &ureq::Agent,
-    current_is_prerelease: bool,
+    allow_prerelease: bool,
 ) -> Result<GitHubRelease, String> {
-    let url = if current_is_prerelease {
+    let url = if allow_prerelease {
         GITHUB_RELEASES_LIST_API
     } else {
         GITHUB_RELEASE_LATEST_API
@@ -322,25 +323,13 @@ fn fetch_github_release(
         .call()
         .map_err(|e| format!("GitHub Releases request failed: {e}"))?;
 
-    if current_is_prerelease {
+    if allow_prerelease {
         let list: Vec<GitHubRelease> = resp
             .into_json()
             .map_err(|e| format!("Invalid GitHub Releases JSON: {e}"))?;
         let mut best: Option<GitHubRelease> = None;
         for rel in list.into_iter().filter(|r| !r.draft) {
-            if rel.prerelease || best.is_none() {
-                if let Some(cur_best) = &best {
-                    let cand_ver = parse_semver(&rel.tag_name);
-                    let best_ver = parse_semver(&cur_best.tag_name);
-                    if let (Some(c), Some(b)) = (cand_ver, best_ver) {
-                        if compare_semver(&c, &b) == Ordering::Greater {
-                            best = Some(rel);
-                        }
-                    }
-                } else {
-                    best = Some(rel);
-                }
-            } else if let Some(cur_best) = &best {
+            if let Some(cur_best) = &best {
                 let cand_ver = parse_semver(&rel.tag_name);
                 let best_ver = parse_semver(&cur_best.tag_name);
                 if let (Some(c), Some(b)) = (cand_ver, best_ver) {
@@ -348,6 +337,8 @@ fn fetch_github_release(
                         best = Some(rel);
                     }
                 }
+            } else {
+                best = Some(rel);
             }
         }
         best.ok_or_else(|| "No published GitHub releases found".to_string())
@@ -505,20 +496,26 @@ fn build_tag_check_result(
     }
 }
 
+pub fn should_allow_prereleases(current_version: &str, include_prereleases: bool) -> bool {
+    include_prereleases
+        || parse_semver(current_version)
+            .and_then(|v| v.pre)
+            .is_some()
+}
+
 pub fn check_for_updates(
     mirror_mode: &str,
     custom_mirror: &str,
+    include_prereleases: bool,
     is_en: bool,
 ) -> UpdateCheckResult {
     let current_version = env!("CARGO_PKG_VERSION").to_string();
     let mode_info = detect_install_mode();
-    let current_is_pre = parse_semver(&current_version)
-        .and_then(|v| v.pre)
-        .is_some();
+    let allow_prerelease = should_allow_prereleases(&current_version, include_prereleases);
     let agent = ureq_agent();
     let mut errors: Vec<String> = Vec::new();
 
-    match fetch_github_release(&agent, current_is_pre) {
+    match fetch_github_release(&agent, allow_prerelease) {
         Ok(rel) => {
             let latest_ver = normalize_version_tag(&rel.tag_name);
             let has_update = is_newer_version(&current_version, &latest_ver);
@@ -562,7 +559,7 @@ pub fn check_for_updates(
     }
 
     // Tier 2: GitHub web redirect (stable) and releases.atom (both channels) avoid REST API rate limits.
-    if !current_is_pre {
+    if !allow_prerelease {
         match fetch_github_latest_web_tag() {
             Ok(latest_ver) => {
                 return build_tag_check_result(
@@ -578,7 +575,7 @@ pub fn check_for_updates(
         }
     }
 
-    match fetch_github_atom_best_tag(&agent, GITHUB_RELEASES_ATOM, current_is_pre) {
+    match fetch_github_atom_best_tag(&agent, GITHUB_RELEASES_ATOM, allow_prerelease) {
         Ok(latest_ver) => {
             return build_tag_check_result(
                 latest_ver,
@@ -598,7 +595,7 @@ pub fn check_for_updates(
         || (normalized_mirror == "custom" && !custom_mirror.trim().is_empty());
     if supports_web_proxy {
         let mirrored_atom = apply_mirror_url(GITHUB_RELEASES_ATOM, mirror_mode, custom_mirror);
-        match fetch_github_atom_best_tag(&agent, &mirrored_atom, current_is_pre) {
+        match fetch_github_atom_best_tag(&agent, &mirrored_atom, allow_prerelease) {
             Ok(latest_ver) => {
                 return build_tag_check_result(
                     latest_ver,
@@ -618,7 +615,7 @@ pub fn check_for_updates(
     } else {
         RAW_PACKAGE_URL.to_string()
     };
-    match fetch_package_json_version(&agent, &raw_url, current_is_pre) {
+    match fetch_package_json_version(&agent, &raw_url, allow_prerelease) {
         Ok(latest_ver) => {
             return build_tag_check_result(
                 latest_ver,
@@ -633,7 +630,7 @@ pub fn check_for_updates(
     }
 
     // Tier 4: jsDelivr CDN (works without VPN in CN, guarded against exposing unreleased pre-releases to stable builds).
-    match fetch_package_json_version(&agent, JSDELIVR_PACKAGE_URL, current_is_pre) {
+    match fetch_package_json_version(&agent, JSDELIVR_PACKAGE_URL, allow_prerelease) {
         Ok(latest_ver) => build_tag_check_result(
             latest_ver,
             current_version,
@@ -1097,5 +1094,41 @@ mod tests {
             "../evil.exe"
         )
         .is_err());
+    }
+
+    #[test]
+    fn prerelease_channel_policy_respects_flag_and_running_prerelease() {
+        assert!(!should_allow_prereleases("3.2.0", false));
+        assert!(should_allow_prereleases("3.2.0", true));
+        assert!(should_allow_prereleases("3.2.0-alpha.3", false));
+        assert!(should_allow_prereleases("3.2.0-alpha.3", true));
+    }
+
+    #[test]
+    fn tag_check_result_keeps_asset_urls_for_same_version_reinstall() {
+        let res = build_tag_check_result(
+            "3.2.0-alpha.3".to_string(),
+            "3.2.0-alpha.3".to_string(),
+            "portable".to_string(),
+            "ghfast",
+            "",
+            "github-atom",
+        );
+        assert!(res.ok);
+        assert!(!res.has_update);
+        assert_eq!(
+            res.asset_name.as_deref(),
+            Some("ModDeck-3.2.0-alpha.3-win-x64.zip")
+        );
+        assert!(res
+            .asset_url
+            .as_deref()
+            .unwrap_or("")
+            .ends_with("/v3.2.0-alpha.3/ModDeck-3.2.0-alpha.3-win-x64.zip"));
+        assert!(res
+            .mirrored_asset_url
+            .as_deref()
+            .unwrap_or("")
+            .starts_with("https://ghfast.top/"));
     }
 }

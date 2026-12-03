@@ -301,7 +301,11 @@ export default function App() {
     let cancelled = false
     let settled = false
     window.moddeck
-      .checkAppUpdate(boot.settings.ui.updateMirrorMode, boot.settings.ui.updateCustomMirror)
+      .checkAppUpdate(
+        boot.settings.ui.updateMirrorMode,
+        boot.settings.ui.updateCustomMirror,
+        boot.settings.ui.includePrereleases === true
+      )
       .then((res) => {
         settled = true
         if (cancelled) return
@@ -985,6 +989,8 @@ export default function App() {
           intraRenderWarnCount: 0,
           crossRenderHighCount: 0,
           crossRenderWarnCount: 0,
+          crossRenderNonRegCount: 0,
+          crossRegisterCount: 0,
           crossRenderSamples: [],
           intraHotkeyCount: 0,
           crossHotkeyCount: 0,
@@ -1049,6 +1055,11 @@ export default function App() {
           } else {
             if (summary.crossRenderSeverity !== 'high') summary.crossRenderSeverity = 'warning'
             summary.crossRenderWarnCount += 1
+          }
+          if (item.category === 'iniparams-contention') {
+            summary.crossRegisterCount += 1
+          } else {
+            summary.crossRenderNonRegCount += 1
           }
           if (!summary.crossRenderSamples.includes(item.message)) {
             summary.crossRenderSamples.push(item.message)
@@ -1661,6 +1672,7 @@ export default function App() {
         const activeOffer = isUpdateOffer ? availableUpdate : null
         if (!activeOffer && !updatedNotice) return null
         const isSuccess = !activeOffer
+        const isReinstalled = Boolean(updatedNotice && updatedNotice.from === updatedNotice.to)
         return (
           <aside
             className={`update-float-toast${isSuccess ? ' is-success' : ''}${updateToastFading ? ' is-fading' : ''}`}
@@ -1678,7 +1690,9 @@ export default function App() {
                 <strong>
                   {activeOffer
                     ? t('settings.about.updateToastTitle', { version: activeOffer.latestVersion! })
-                    : t('settings.about.updatedSuccessTitle', { version: updatedNotice!.to })}
+                    : isReinstalled
+                      ? t('settings.about.reinstalledSuccessTitle', { version: updatedNotice!.to })
+                      : t('settings.about.updatedSuccessTitle', { version: updatedNotice!.to })}
                 </strong>
               </div>
               <button
@@ -1694,7 +1708,9 @@ export default function App() {
             <p className="update-float-desc">
               {activeOffer
                 ? t('settings.about.updateToastDesc', { current: activeOffer.currentVersion })
-                : t('settings.about.updatedSuccessDesc', { from: updatedNotice!.from })}
+                : isReinstalled
+                  ? t('settings.about.reinstalledSuccessDesc', { version: updatedNotice!.to })
+                  : t('settings.about.updatedSuccessDesc', { from: updatedNotice!.from })}
             </p>
             {activeOffer ? (
               <div className="update-float-foot">
