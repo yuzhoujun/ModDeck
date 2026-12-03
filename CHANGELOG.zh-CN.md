@@ -8,6 +8,8 @@
 
 ### 新增（Added）
 
+- **非 API 更新兜底链路补全更新明细（`releases.atom`）**：新增对 `github-atom` 与 `mirror-atom` 源中 `<content type="html">` 的安全提取与清洗转写，在 `api.github.com` 触发限流或不可达回退至 Atom 链路时，「设置 -> 关于」仍能按当前语言正常渲染版本更新日志。
+- **双语 README 新增第 9 节「关联仓库与致谢」并清理冗余目录**：在双语 README 正式列出前置仓库 [SpectrumQT/XXMI-Launcher](https://github.com/SpectrumQT/XXMI-Launcher) 与参考仓库 [BakaMai/EFMI-Conflict-Auditor](https://github.com/BakaMai/EFMI-Conflict-Auditor)，并清理未被引用的 `docs/image/` 残留目录。
 - **按分类独立持久化「单选 / 多选」切换模式（`#10`）**：在 `characters.json` 元数据中为每个角色/功能分类独立保存 `selectMode`（`'single' | 'multi'`，未单独配置过的分类自动继承默认策略 `ui.modSelectMode`），主界面分类页与游戏内快捷浮窗实时双向同步，互不串联。
 - **全局 `<GlobalTooltip />` 暗色玻璃浮层接管**：在主窗口与两个快捷浮窗入口统一挂载顶层 Portal 提示组件，自动接管全软件既有与后续新增的 `title` 悬停提示，彻底消除系统白底默认提示框及父子重叠双重提示，支持 `data-tooltip-instant` 瞬时响应与屏幕边界自适应防裁切。
 - **「设置 -> 关于」支持「接收预发布版本」开关与联动重装**：新增 **接收预发布测试版本（Pre-release）** 持久化勾选框（默认关闭，严格决定检测更新与「重装」按钮的目标版本池：关闭仅限「正式版」池，开启为「正式版 + 预发布测试版」池），并按目标版本池展示 **重装当前最新版 / 重装最新正式版** 一键操作。

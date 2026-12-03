@@ -367,9 +367,525 @@ fn extract_tag_from_release_url(url_or_path: &str) -> Option<String> {
     Some(normalize_version_tag(clean))
 }
 
-fn parse_best_tag_from_releases_atom(xml: &str, include_prerelease: bool) -> Option<String> {
-    let mut best: Option<(ParsedSemVer, String)> = None;
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AtomReleaseEntry {
+    tag: String,
+    release_notes: Option<String>,
+    published_at: Option<String>,
+}
+
+fn find_entity_semicolon(after: &str, max_len: usize) -> Option<usize> {
+    for (idx, ch) in after.char_indices() {
+        if idx == 0 {
+            continue;
+        }
+        if idx > max_len {
+            return None;
+        }
+        if ch == ';' {
+            return Some(idx);
+        }
+        if !ch.is_ascii_alphanumeric() && ch != '#' {
+            return None;
+        }
+    }
+    None
+}
+
+fn decode_xml_entities_once(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp..];
+        if let Some(semi) = find_entity_semicolon(after, 12) {
+            let entity = &after[..=semi];
+            let replaced = match entity {
+                "&lt;" => Some("<"),
+                "&gt;" => Some(">"),
+                "&quot;" => Some("\""),
+                "&apos;" | "&#39;" | "&#x27;" => Some("'"),
+                "&amp;" => Some("&"),
+                _ => None,
+            };
+            if let Some(ch) = replaced {
+                out.push_str(ch);
+                rest = &after[semi + 1..];
+                continue;
+            }
+        }
+        out.push('&');
+        rest = &after[1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn decode_html_entities(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after = &rest[amp..];
+        if let Some(semi) = find_entity_semicolon(after, 16) {
+            let entity = &after[1..semi];
+            let decoded: Option<char> = if let Some(hex) =
+                entity.strip_prefix("#x").or_else(|| entity.strip_prefix("#X"))
+            {
+                u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)
+            } else if let Some(dec) = entity.strip_prefix('#') {
+                dec.parse::<u32>().ok().and_then(char::from_u32)
+            } else {
+                match entity {
+                    "lt" => Some('<'),
+                    "gt" => Some('>'),
+                    "amp" => Some('&'),
+                    "quot" => Some('"'),
+                    "apos" => Some('\''),
+                    "nbsp" => Some(' '),
+                    "mdash" => Some('—'),
+                    "ndash" => Some('–'),
+                    "hellip" => Some('…'),
+                    "middot" => Some('·'),
+                    _ => None,
+                }
+            };
+            if let Some(ch) = decoded {
+                out.push(ch);
+                rest = &after[semi + 1..];
+                continue;
+            }
+        }
+        out.push('&');
+        rest = &after[1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn extract_html_attr(attrs: &str, name: &str) -> Option<String> {
+    let lower = attrs.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let pat = name.to_ascii_lowercase();
+    let mut idx = 0usize;
+    while let Some(rel) = lower[idx..].find(&pat) {
+        let pos = idx + rel;
+        let boundary_ok = pos == 0 || bytes[pos - 1].is_ascii_whitespace();
+        let after_name = &attrs[pos + pat.len()..];
+        let trimmed = after_name.trim_start();
+        if boundary_ok && trimmed.starts_with('=') {
+            let val_part = trimmed[1..].trim_start();
+            if let Some(q) = val_part.chars().next() {
+                if q == '"' || q == '\'' {
+                    let inner = &val_part[1..];
+                    if let Some(end_q) = inner.find(q) {
+                        return Some(decode_html_entities(&inner[..end_q]));
+                    }
+                } else {
+                    let end = val_part
+                        .find(|c: char| c.is_ascii_whitespace() || c == '>')
+                        .unwrap_or(val_part.len());
+                    return Some(decode_html_entities(&val_part[..end]));
+                }
+            }
+        }
+        idx = pos + pat.len();
+    }
+    None
+}
+
+fn find_closing_tag_ci(html: &str, start: usize, tag_name: &str) -> Option<(usize, usize)> {
+    let needle = format!("</{}", tag_name.to_ascii_lowercase());
+    let lower = html.to_ascii_lowercase();
+    let rel_open = lower[start..].find(&needle)?;
+    let abs_open = start + rel_open;
+    let rel_gt = html[abs_open..].find('>')?;
+    Some((abs_open, abs_open + rel_gt + 1))
+}
+
+fn strip_html_tags_to_plain_text(html: &str) -> String {
+    let mut out = String::new();
+    let mut pos = 0usize;
+    while pos < html.len() {
+        let Some(rel_lt) = html[pos..].find('<') else {
+            out.push_str(&decode_html_entities(&html[pos..]));
+            break;
+        };
+        if rel_lt > 0 {
+            out.push_str(&decode_html_entities(&html[pos..pos + rel_lt]));
+        }
+        let tag_start = pos + rel_lt;
+        let Some(rel_gt) = html[tag_start..].find('>') else {
+            break;
+        };
+        pos = tag_start + rel_gt + 1;
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn ensure_newline_count(out: &mut String, count: usize) {
+    if out.is_empty() {
+        return;
+    }
+    let existing = out.chars().rev().take_while(|&c| c == '\n').count();
+    for _ in existing..count {
+        out.push('\n');
+    }
+}
+
+fn atom_html_to_markdown(raw_content: &str) -> Option<String> {
+    let trimmed_raw = raw_content.trim();
+    if trimmed_raw.is_empty() {
+        return None;
+    }
+    let trimmed_raw = if let Some(inner) = trimmed_raw
+        .strip_prefix("<![CDATA[")
+        .and_then(|s| s.strip_suffix("]]>"))
+    {
+        inner.trim()
+    } else {
+        trimmed_raw
+    };
+
+    let lower_raw = trimmed_raw.to_ascii_lowercase();
+    let looks_like_raw_html = ["<h1", "<h2", "<h3", "<h4", "<p>", "<p ", "<ul", "<ol", "<div", "<li"]
+        .iter()
+        .any(|t| lower_raw.contains(t));
+    let html_storage;
+    let html: &str = if !looks_like_raw_html && trimmed_raw.contains("&lt;") {
+        html_storage = decode_xml_entities_once(trimmed_raw);
+        &html_storage
+    } else {
+        trimmed_raw
+    };
+
+    let mut out = String::with_capacity(html.len().min(8192));
+    let mut pos = 0usize;
+    let mut list_depth = 0usize;
+    let mut quote_depth = 0usize;
+    let mut in_pre = false;
+    let mut suppress_next_inline_space = false;
+
+    while pos < html.len() {
+        let Some(rel_lt) = html[pos..].find('<') else {
+            let decoded = decode_html_entities(&html[pos..]);
+            if !in_pre {
+                let text = decoded.replace('\r', "").replace('\n', " ");
+                let mut text_ref = text.as_str();
+                if suppress_next_inline_space || out.ends_with('\n') || out.ends_with("- ") {
+                    text_ref = text_ref.trim_start();
+                }
+                if !text_ref.is_empty() {
+                    out.push_str(text_ref);
+                }
+            } else {
+                out.push_str(&decoded);
+            }
+            break;
+        };
+
+        if rel_lt > 0 {
+            let decoded = decode_html_entities(&html[pos..pos + rel_lt]);
+            if !in_pre {
+                let text = decoded.replace('\r', "").replace('\n', " ");
+                let mut text_ref = text.as_str();
+                if suppress_next_inline_space || out.ends_with('\n') || out.ends_with("- ") || out.ends_with("> ") {
+                    text_ref = text_ref.trim_start();
+                }
+                if !text_ref.is_empty() {
+                    out.push_str(text_ref);
+                    suppress_next_inline_space = false;
+                }
+            } else {
+                out.push_str(&decoded);
+            }
+        }
+
+        let tag_start = pos + rel_lt;
+        if html[tag_start..].starts_with("<!--") {
+            if let Some(end_c) = html[tag_start + 4..].find("-->") {
+                pos = tag_start + 4 + end_c + 3;
+                continue;
+            }
+            break;
+        }
+        let Some(rel_gt) = html[tag_start..].find('>') else {
+            break;
+        };
+        let raw_tag = html[tag_start + 1..tag_start + rel_gt].trim();
+        pos = tag_start + rel_gt + 1;
+
+        if raw_tag.is_empty() || raw_tag.starts_with('!') || raw_tag.starts_with('?') {
+            continue;
+        }
+
+        let is_closing = raw_tag.starts_with('/');
+        let tag_body = raw_tag.trim_start_matches('/').trim_end_matches('/').trim();
+        let name_end = tag_body
+            .find(|c: char| c.is_ascii_whitespace())
+            .unwrap_or(tag_body.len());
+        let tag_name = tag_body[..name_end].to_ascii_lowercase();
+        let attrs = tag_body[name_end..].trim();
+
+        if !is_closing && matches!(tag_name.as_str(), "script" | "style" | "svg" | "table") {
+            if let Some((_, after_close)) = find_closing_tag_ci(html, pos, &tag_name) {
+                pos = after_close;
+            }
+            continue;
+        }
+
+        match (is_closing, tag_name.as_str()) {
+            (false, "h1" | "h2" | "h3" | "h4") => {
+                ensure_newline_count(&mut out, 2);
+                let level = match tag_name.as_str() {
+                    "h1" => "#",
+                    "h2" => "##",
+                    "h3" => "###",
+                    _ => "####",
+                };
+                out.push_str(level);
+                out.push(' ');
+                suppress_next_inline_space = true;
+            }
+            (true, "h1" | "h2" | "h3" | "h4") => {
+                while out.ends_with(' ') {
+                    out.pop();
+                }
+                ensure_newline_count(&mut out, 2);
+                suppress_next_inline_space = true;
+            }
+            (false, "ul" | "ol") => {
+                list_depth += 1;
+                suppress_next_inline_space = true;
+            }
+            (true, "ul" | "ol") => {
+                list_depth = list_depth.saturating_sub(1);
+                if list_depth == 0 {
+                    ensure_newline_count(&mut out, 2);
+                } else {
+                    ensure_newline_count(&mut out, 1);
+                }
+                suppress_next_inline_space = true;
+            }
+            (false, "li") => {
+                ensure_newline_count(&mut out, 1);
+                let indent = list_depth.saturating_sub(1).min(3);
+                for _ in 0..indent {
+                    out.push_str("  ");
+                }
+                out.push_str("- ");
+                suppress_next_inline_space = true;
+            }
+            (true, "li") => {
+                while out.ends_with(' ') {
+                    out.pop();
+                }
+                ensure_newline_count(&mut out, 1);
+                suppress_next_inline_space = true;
+            }
+            (false, "blockquote") => {
+                quote_depth += 1;
+                ensure_newline_count(&mut out, 2);
+                out.push_str("> ");
+                suppress_next_inline_space = true;
+            }
+            (true, "blockquote") => {
+                quote_depth = quote_depth.saturating_sub(1);
+                ensure_newline_count(&mut out, 2);
+                suppress_next_inline_space = true;
+            }
+            (false, "p" | "div") => {
+                if !out.ends_with("- ") && !out.ends_with("> ") {
+                    ensure_newline_count(&mut out, if list_depth > 0 { 1 } else { 2 });
+                    if quote_depth > 0 && !out.is_empty() && out.ends_with('\n') {
+                        out.push_str("> ");
+                    }
+                }
+                suppress_next_inline_space = true;
+            }
+            (true, "p" | "div") => {
+                while out.ends_with(' ') {
+                    out.pop();
+                }
+                ensure_newline_count(&mut out, if list_depth > 0 { 1 } else { 2 });
+                suppress_next_inline_space = true;
+            }
+            (false, "br") => {
+                while out.ends_with(' ') {
+                    out.pop();
+                }
+                out.push('\n');
+                if quote_depth > 0 {
+                    out.push_str("> ");
+                }
+                suppress_next_inline_space = true;
+            }
+            (false, "hr") => {
+                ensure_newline_count(&mut out, 2);
+                out.push_str("---\n\n");
+                suppress_next_inline_space = true;
+            }
+            (false, "pre") => {
+                in_pre = true;
+                ensure_newline_count(&mut out, 2);
+            }
+            (true, "pre") => {
+                in_pre = false;
+                ensure_newline_count(&mut out, 2);
+            }
+            (false, "strong" | "b") | (true, "strong" | "b") => {
+                out.push_str("**");
+            }
+            (false, "code") | (true, "code") => {
+                if !in_pre {
+                    out.push('`');
+                }
+            }
+            (false, "a") => {
+                let is_anchor = extract_html_attr(attrs, "class")
+                    .map(|c| c.split_whitespace().any(|cls| cls == "anchor"))
+                    .unwrap_or(false);
+                let href = extract_html_attr(attrs, "href");
+                if let Some((close_start, after_close)) = find_closing_tag_ci(html, pos, "a") {
+                    if !is_anchor {
+                        let inner_text = strip_html_tags_to_plain_text(&html[pos..close_start]);
+                        if let Some(url) = href {
+                            let url_trim = url.trim();
+                            let safe_scheme = url_trim.starts_with("https://")
+                                || url_trim.starts_with("http://");
+                            if safe_scheme
+                                && !inner_text.is_empty()
+                                && !inner_text.contains(']')
+                                && !url_trim.contains(')')
+                                && !url_trim.chars().any(char::is_whitespace)
+                            {
+                                out.push('[');
+                                out.push_str(&inner_text);
+                                out.push_str("](");
+                                out.push_str(url_trim);
+                                out.push(')');
+                            } else {
+                                out.push_str(&inner_text);
+                            }
+                        } else {
+                            out.push_str(&inner_text);
+                        }
+                    }
+                    pos = after_close;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut lines: Vec<String> = Vec::new();
+    let mut prev_blank = false;
+    for raw_line in out.lines() {
+        let trimmed_end = raw_line.trim_end();
+        if trimmed_end.trim().is_empty() {
+            if !lines.is_empty() && !prev_blank {
+                lines.push(String::new());
+            }
+            prev_blank = true;
+            continue;
+        }
+        prev_blank = false;
+        lines.push(trimmed_end.to_string());
+    }
+    while lines.last().map(|l| l.is_empty()).unwrap_or(false) {
+        lines.pop();
+    }
+    let result = lines.join("\n");
+    if result.trim().is_empty() {
+        return None;
+    }
+    const MAX_NOTES_BYTES: usize = 32 * 1024;
+    if result.len() > MAX_NOTES_BYTES {
+        let mut end = MAX_NOTES_BYTES;
+        while !result.is_char_boundary(end) {
+            end -= 1;
+        }
+        Some(result[..end].trim_end().to_string())
+    } else {
+        Some(result)
+    }
+}
+
+fn extract_xml_tag_inner<'a>(block: &'a str, tag: &str) -> Option<&'a str> {
+    let open_prefix = format!("<{tag}");
+    let start_pos = block.find(&open_prefix)?;
+    let after_prefix = &block[start_pos + open_prefix.len()..];
+    let first_ch = after_prefix.chars().next()?;
+    if first_ch != '>' && !first_ch.is_ascii_whitespace() {
+        return None;
+    }
+    let gt = after_prefix.find('>')?;
+    let content_start = start_pos + open_prefix.len() + gt + 1;
+    let close_tag = format!("</{tag}>");
+    let rel_end = block[content_start..].find(&close_tag)?;
+    Some(&block[content_start..content_start + rel_end])
+}
+
+fn parse_best_release_from_releases_atom(
+    xml: &str,
+    include_prerelease: bool,
+) -> Option<AtomReleaseEntry> {
+    let mut best: Option<(ParsedSemVer, AtomReleaseEntry)> = None;
     let mut rest = xml;
+    let has_entries = xml.contains("<entry");
+
+    if has_entries {
+        while let Some(entry_start) = rest.find("<entry") {
+            let after_entry_open = &rest[entry_start + 6..];
+            let Some(gt) = after_entry_open.find('>') else {
+                break;
+            };
+            let body_start = entry_start + 6 + gt + 1;
+            let Some(rel_end) = rest[body_start..].find("</entry>") else {
+                break;
+            };
+            let entry_xml = &rest[body_start..body_start + rel_end];
+            rest = &rest[body_start + rel_end + 8..];
+
+            let Some(id_val) = extract_xml_tag_inner(entry_xml, "id").map(str::trim) else {
+                continue;
+            };
+            if !id_val.starts_with("tag:github.com,") || !id_val.contains(":Repository/") {
+                continue;
+            }
+            let Some((_, raw_tag)) = id_val.rsplit_once('/') else {
+                continue;
+            };
+            let Some(ver) = parse_semver(raw_tag) else {
+                continue;
+            };
+            if !include_prerelease && ver.pre.is_some() {
+                continue;
+            }
+            let norm = normalize_version_tag(raw_tag);
+            let is_better = best
+                .as_ref()
+                .map(|(cur_ver, _)| compare_semver(&ver, cur_ver) == Ordering::Greater)
+                .unwrap_or(true);
+            if is_better {
+                let published_at = extract_xml_tag_inner(entry_xml, "updated")
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let release_notes =
+                    extract_xml_tag_inner(entry_xml, "content").and_then(atom_html_to_markdown);
+                best = Some((
+                    ver,
+                    AtomReleaseEntry {
+                        tag: norm,
+                        release_notes,
+                        published_at,
+                    },
+                ));
+            }
+        }
+        return best.map(|(_, entry)| entry);
+    }
+
     while let Some(id_start) = rest.find("<id>") {
         let after_start = &rest[id_start + 4..];
         let Some(id_end) = after_start.find("</id>") else {
@@ -398,10 +914,22 @@ fn parse_best_tag_from_releases_atom(xml: &str, include_prerelease: bool) -> Opt
             .map(|(cur_ver, _)| compare_semver(&ver, cur_ver) == Ordering::Greater)
             .unwrap_or(true);
         if is_better {
-            best = Some((ver, norm));
+            best = Some((
+                ver,
+                AtomReleaseEntry {
+                    tag: norm,
+                    release_notes: None,
+                    published_at: None,
+                },
+            ));
         }
     }
-    best.map(|(_, tag)| tag)
+    best.map(|(_, entry)| entry)
+}
+
+#[cfg(test)]
+fn parse_best_tag_from_releases_atom(xml: &str, include_prerelease: bool) -> Option<String> {
+    parse_best_release_from_releases_atom(xml, include_prerelease).map(|entry| entry.tag)
 }
 
 fn validate_package_json_candidate(raw_version: &str, allow_prerelease: bool) -> Result<String, String> {
@@ -433,11 +961,11 @@ fn fetch_github_latest_web_tag() -> Result<String, String> {
     validate_package_json_candidate(&tag, false)
 }
 
-fn fetch_github_atom_best_tag(
+fn fetch_github_atom_best_release(
     agent: &ureq::Agent,
     url: &str,
     include_prerelease: bool,
-) -> Result<String, String> {
+) -> Result<AtomReleaseEntry, String> {
     let resp = agent
         .get(url)
         .set("User-Agent", &format!("ModDeck/{}", env!("CARGO_PKG_VERSION")))
@@ -447,7 +975,7 @@ fn fetch_github_atom_best_tag(
     let body = resp
         .into_string()
         .map_err(|e| format!("Invalid releases.atom response body: {e}"))?;
-    parse_best_tag_from_releases_atom(&body, include_prerelease)
+    parse_best_release_from_releases_atom(&body, include_prerelease)
         .ok_or_else(|| "No matching release tag found in releases.atom".to_string())
 }
 
@@ -467,13 +995,15 @@ fn fetch_package_json_version(
     validate_package_json_candidate(&pkg.version, allow_prerelease)
 }
 
-fn build_tag_check_result(
+fn build_tag_check_result_with_meta(
     latest_ver: String,
     current_version: String,
     install_mode: String,
     mirror_mode: &str,
     custom_mirror: &str,
     source_used: &str,
+    release_notes: Option<String>,
+    published_at: Option<String>,
 ) -> UpdateCheckResult {
     let has_update = is_newer_version(&current_version, &latest_ver);
     let (asset_name, raw_url) = build_fallback_asset(&latest_ver, &install_mode);
@@ -484,16 +1014,36 @@ fn build_tag_check_result(
         latest_version: Some(latest_ver.clone()),
         has_update,
         release_url: Some(format!("{GITHUB_RELEASE_TAG_BASE}/v{latest_ver}")),
-        release_notes: None,
+        release_notes,
         asset_name: Some(asset_name),
         asset_url: Some(raw_url),
         mirrored_asset_url: Some(mirrored),
         asset_size: None,
-        published_at: None,
+        published_at,
         install_mode,
         source_used: Some(source_used.to_string()),
         error: None,
     }
+}
+
+fn build_tag_check_result(
+    latest_ver: String,
+    current_version: String,
+    install_mode: String,
+    mirror_mode: &str,
+    custom_mirror: &str,
+    source_used: &str,
+) -> UpdateCheckResult {
+    build_tag_check_result_with_meta(
+        latest_ver,
+        current_version,
+        install_mode,
+        mirror_mode,
+        custom_mirror,
+        source_used,
+        None,
+        None,
+    )
 }
 
 pub fn should_allow_prereleases(_current_version: &str, include_prereleases: bool) -> bool {
@@ -555,7 +1105,23 @@ pub fn check_for_updates(
         Err(err) => errors.push(err),
     }
 
-    // Tier 2: GitHub web redirect (stable) and releases.atom (both channels) avoid REST API rate limits.
+    // Tier 2: releases.atom (returns release notes too) & GitHub web redirect avoid REST API rate limits.
+    match fetch_github_atom_best_release(&agent, GITHUB_RELEASES_ATOM, allow_prerelease) {
+        Ok(entry) => {
+            return build_tag_check_result_with_meta(
+                entry.tag,
+                current_version,
+                mode_info.mode,
+                mirror_mode,
+                custom_mirror,
+                "github-atom",
+                entry.release_notes,
+                entry.published_at,
+            );
+        }
+        Err(err) => errors.push(err),
+    }
+
     if !allow_prerelease {
         match fetch_github_latest_web_tag() {
             Ok(latest_ver) => {
@@ -572,35 +1138,23 @@ pub fn check_for_updates(
         }
     }
 
-    match fetch_github_atom_best_tag(&agent, GITHUB_RELEASES_ATOM, allow_prerelease) {
-        Ok(latest_ver) => {
-            return build_tag_check_result(
-                latest_ver,
-                current_version,
-                mode_info.mode,
-                mirror_mode,
-                custom_mirror,
-                "github-atom",
-            );
-        }
-        Err(err) => errors.push(err),
-    }
-
     // Tier 3: Configured URL proxy mirror for releases.atom + raw.githubusercontent.com fallback.
     let normalized_mirror = mirror_mode.trim().to_ascii_lowercase();
     let supports_web_proxy = normalized_mirror == "ghproxy"
         || (normalized_mirror == "custom" && !custom_mirror.trim().is_empty());
     if supports_web_proxy {
         let mirrored_atom = apply_mirror_url(GITHUB_RELEASES_ATOM, mirror_mode, custom_mirror);
-        match fetch_github_atom_best_tag(&agent, &mirrored_atom, allow_prerelease) {
-            Ok(latest_ver) => {
-                return build_tag_check_result(
-                    latest_ver,
+        match fetch_github_atom_best_release(&agent, &mirrored_atom, allow_prerelease) {
+            Ok(entry) => {
+                return build_tag_check_result_with_meta(
+                    entry.tag,
                     current_version,
                     mode_info.mode,
                     mirror_mode,
                     custom_mirror,
                     "mirror-atom",
+                    entry.release_notes,
+                    entry.published_at,
                 );
             }
             Err(err) => errors.push(err),
@@ -1127,5 +1681,44 @@ mod tests {
             .as_deref()
             .unwrap_or("")
             .starts_with("https://ghfast.top/"));
+    }
+
+    #[test]
+    fn extracts_sanitized_bilingual_markdown_notes_from_releases_atom() {
+        let atom_xml = r##"<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <entry>
+    <id>tag:github.com,2008:Repository/1425449614/v3.2.0-beta.1</id>
+    <updated>2026-12-03T15:00:00Z</updated>
+    <content type="html">&lt;h2&gt;&lt;a class="anchor" href="#english"&gt;#&lt;/a&gt;English&lt;/h2&gt;
+&lt;h3&gt;Added&lt;/h3&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Global &lt;code&gt;&amp;lt;GlobalTooltip /&amp;gt;&lt;/code&gt; Layer&lt;/strong&gt;: see &lt;a href="https://github.com/yuzhoujun/ModDeck/issues/10"&gt;#10&lt;/a&gt;.
+&lt;ul&gt;&lt;li&gt;Nested detail with &lt;a href="javascript:alert(1)"&gt;blocked link&lt;/a&gt;.&lt;/li&gt;&lt;/ul&gt;
+&lt;/li&gt;
+&lt;/ul&gt;
+&lt;script&gt;alert('xss')&lt;/script&gt;
+&lt;h2&gt;简体中文&lt;/h2&gt;
+&lt;h3&gt;新增功能&lt;/h3&gt;
+&lt;ul&gt;&lt;li&gt;&lt;strong&gt;测试条目&lt;/strong&gt;：支持 &lt;code&gt;releases.atom&lt;/code&gt; 解析。&lt;/li&gt;&lt;/ul&gt;
+&lt;h3&gt;Checksums (SHA256)&lt;/h3&gt;
+&lt;table&gt;&lt;tr&gt;&lt;td&gt;ModDeck.zip&lt;/td&gt;&lt;/tr&gt;&lt;/table&gt;</content>
+  </entry>
+</feed>"##;
+
+        let entry = parse_best_release_from_releases_atom(atom_xml, true).unwrap();
+        assert_eq!(entry.tag, "3.2.0-beta.1");
+        assert_eq!(entry.published_at.as_deref(), Some("2026-12-03T15:00:00Z"));
+        let notes = entry.release_notes.expect("release notes should be extracted");
+        assert!(notes.contains("## English"));
+        assert!(notes.contains("### Added"));
+        assert!(notes.contains("- **Global `<GlobalTooltip />` Layer**: see [#10](https://github.com/yuzhoujun/ModDeck/issues/10)."));
+        assert!(notes.contains("  - Nested detail with blocked link."));
+        assert!(notes.contains("## 简体中文"));
+        assert!(notes.contains("- **测试条目**：支持 `releases.atom` 解析。"));
+        assert!(!notes.contains("alert("));
+        assert!(!notes.contains("<script"));
+        assert!(!notes.contains("javascript:"));
+        assert!(!notes.contains("ModDeck.zip"));
     }
 }

@@ -163,3 +163,10 @@ See [docs/BUILD.md](docs/BUILD.md) for prerequisites (Node.js 24, Rust stable + 
 - **Third-Party Mods**: Users are responsible for the quality, safety, and compliance of third-party mods and 3DMigoto/XXMI usage under each game's policies.
 - **Issues-Only Contribution Policy**: Bug reports, feature requests, and character dictionary additions are welcome via [GitHub Issues](https://github.com/yuzhoujun/ModDeck/issues). External code PRs are not accepted; see [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md).
 - **License**: [MIT License](LICENSE) — initiated and maintained by **yuzhoujun**, with technical assistance from DeepSeek and Gemini.
+
+---
+
+## 9. Related Repositories & Credits
+
+- **Core Prerequisite**: [SpectrumQT/XXMI-Launcher](https://github.com/SpectrumQT/XXMI-Launcher) — Modding platform & 3DMigoto/XXMI loader foundation for GI, HSR, WW, ZZZ, and related games. ModDeck builds local visual mod management and preset orchestration on top of its directory layout and `d3dx.ini` conventions.
+- **Reference & Inspiration**: [BakaMai/EFMI-Conflict-Auditor](https://github.com/BakaMai/EFMI-Conflict-Auditor) — Referenced for ModDeck's `IniParams` global register contention checks, `[Present]` guard analysis, small-index `handling = skip` advisories, and Arknights: Endfield (EFMI) compatibility diagnostics.

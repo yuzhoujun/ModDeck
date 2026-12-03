@@ -160,3 +160,10 @@ npm run package:installer
 - **第三方 Mod 风险**：第三方 Mod、Shader 及 XXMI 使用风险需由玩家自行依据各游戏厂商条款评估承担。
 - **Issues-Only 协作模式**：欢迎通过 [GitHub Issues](https://github.com/yuzhoujun/ModDeck/issues) 反馈 Bug、建议与角色词库条目；本项目不接收外部代码 PR（详见 [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md)）。
 - **开源协议**：基于 **[MIT License](LICENSE)** 开源，由 **yuzhoujun** 发起并维护，开发过程中获 DeepSeek 与 Gemini 协作支持。
+
+---
+
+## 9. 关联仓库与致谢
+
+- **前置依赖仓库**：[SpectrumQT/XXMI-Launcher](https://github.com/SpectrumQT/XXMI-Launcher) — 面向原神、崩铁、鸣潮、绝区零等游戏的 3DMigoto / XXMI 模组加载平台底座。ModDeck 基于其标准目录结构与 `d3dx.ini` 机制提供本地可视化管理与预设编排能力。
+- **功能参考仓库**：[BakaMai/EFMI-Conflict-Auditor](https://github.com/BakaMai/EFMI-Conflict-Auditor) — ModDeck 的 `IniParams` 全局寄存器竞争审计、`[Present]` 门控检测、小索引 `handling = skip` 提醒及终末地 EFMI 专项兼容诊断规则参考了其核心排查思路。
