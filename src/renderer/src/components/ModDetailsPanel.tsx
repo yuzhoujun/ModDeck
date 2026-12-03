@@ -824,6 +824,13 @@ export function ModDetailsPanel({
                   </span>
                 ) : null}
                 <span className="chip">{t('mod.diagHashesCount', { count: staticAnalysis.hashes.length })}</span>
+                {(staticAnalysis.oversizedDdsFiles?.length ?? 0) > 0 ? (
+                  <span className="chip">
+                    {t('mod.diagOversizedDdsCount', {
+                      count: staticAnalysis.oversizedDdsFiles!.length
+                    })}
+                  </span>
+                ) : null}
                 {(() => {
                   const modHashSet = new Set(staticAnalysis.hashes.map((h) => h.hash))
                   const hitConflicts = conflicts.filter((c) => modHashSet.has(c.hash))
@@ -998,6 +1005,25 @@ export function ModDetailsPanel({
                       </div>
                     )
                   })}
+                </div>
+              </div>
+            ) : null}
+
+            {(staticAnalysis.oversizedDdsFiles?.length ?? 0) > 0 ? (
+              <div className="diag-subblock">
+                <div className="muted small" style={{ fontWeight: 600 }}>
+                  {t('mod.diagOversizedDdsTitle', {
+                    count: staticAnalysis.oversizedDdsFiles!.length
+                  })}
+                </div>
+                <div className="muted small">{t('mod.diagOversizedDdsHint')}</div>
+                <div className="diag-list diag-list-modal">
+                  {staticAnalysis.oversizedDdsFiles!.map((dds) => (
+                    <div key={dds.file} className="diag-hash-row">
+                      <code>{dds.file}</code>
+                      <span className="tag warn">{formatBytes(dds.sizeBytes)}</span>
+                    </div>
+                  ))}
                 </div>
               </div>
             ) : null}

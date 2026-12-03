@@ -336,6 +336,7 @@ export interface ModDeckApi {
   installAppUpdate(assetUrl: string, assetName: string, expectedSize?: number): Promise<UpdateInstallResult>
   auditGameConflicts(gameId: GameId): Promise<GameConflictAuditReport>
   exportConflictAuditReport(gameId: GameId, report: GameConflictAuditReport): Promise<ExportPresetResult>
+  formatConflictAuditMarkdown(gameId: GameId, report: GameConflictAuditReport): Promise<string>
   getStorageOverview(): Promise<StorageOverview>
   cleanLegacyElectronData(): Promise<LegacyCleanupResult>
   restoreModBackup(backupId: string): Promise<ToggleResult>

@@ -93,6 +93,7 @@ export interface EnvironmentCheck {
   autoSaveInterval?: number
   reloadConfigKey?: string
   reloadConfigDisplay?: string
+  loaderVersion?: string
 }
 
 export interface SyncAutoSaveIntervalResult {
@@ -427,6 +428,11 @@ export interface IniHashDeclaration {
   file: string
 }
 
+export interface OversizedDdsFile {
+  file: string
+  sizeBytes: number
+}
+
 export interface ModStaticAnalysis {
   variables: IniVariableInfo[]
   dependencies: IniCommandDependency[]
@@ -434,6 +440,7 @@ export interface ModStaticAnalysis {
   nonPersistControlVars: string[]
   localIgnoreRules: string[]
   hasLocalIgnoreFile: boolean
+  oversizedDdsFiles?: OversizedDdsFile[]
 }
 
 export type ConflictSeverity = 'high' | 'warning' | 'info'
@@ -458,6 +465,10 @@ export type AuditRuleCategory =
   | 'mutually-exclusive-fx'
   | 'hash-collision'
   | 'hotkey-collision'
+  | 'iniparams-contention'
+  | 'small-index-skip'
+  | 'efmi-advisory'
+  | 'oversized-dds'
   | 'shader-fixes'
   | 'shader-cache'
 
@@ -478,6 +489,7 @@ export interface GameConflictAuditItem {
   category: AuditRuleCategory
   scope?: 'intra' | 'cross' | 'env'
   hotkey?: string
+  register?: string
   message: string
   detail?: string
   hash?: string

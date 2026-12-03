@@ -106,6 +106,12 @@ export function I18nProvider({
 
     return (key: string, params?: TranslationParams): string => {
       let raw = getNestedValue(activeDict, key)
+      if (raw === undefined && BUILTIN_LOCALES[effectiveLocale]) {
+        raw = getNestedValue(BUILTIN_LOCALES[effectiveLocale], key)
+      }
+      if (raw === undefined) {
+        raw = getNestedValue(BUILTIN_LOCALES['en-US'], key)
+      }
       if (raw === undefined) {
         raw = getNestedValue(fallbackDict, key)
       }

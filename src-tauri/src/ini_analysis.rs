@@ -3,6 +3,7 @@ use crate::models::{
     CharacterHashConflict, CharacterHashConflictMod, ConflictAuditModLocation,
     ConflictAuditSummary, EnvironmentCheck, GameConflictAuditItem, GameConflictAuditReport,
     IniCommandDependency, IniHashDeclaration, IniVariableInfo, ModStaticAnalysis,
+    OversizedDdsFile,
 };
 use regex::{Regex, RegexBuilder};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -229,6 +230,61 @@ pub fn collect_mod_ini_files(mod_path: &Path, skip_disabled_dirs: bool) -> (Vec<
     let mut disabled = Vec::new();
     walk(mod_path, "", skip_disabled_dirs, &mut active, &mut disabled);
     (active, disabled)
+}
+
+const OVERSIZED_DDS_BYTES: u64 = 32 * 1024 * 1024;
+
+pub fn scan_oversized_dds_files(mod_path: &Path) -> Vec<OversizedDdsFile> {
+    fn walk(current: &Path, relative: &str, out: &mut Vec<OversizedDdsFile>) {
+        let Ok(entries) = fs::read_dir(current) else {
+            return;
+        };
+        let mut items: Vec<_> = entries.flatten().collect();
+        items.sort_by_key(|e| e.file_name());
+        for entry in items {
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            let lower = name.to_ascii_lowercase();
+            let full = entry.path();
+            if full.is_dir() {
+                if lower.starts_with("disabled") {
+                    continue;
+                }
+                let next_rel = if relative.is_empty() {
+                    name
+                } else {
+                    format!("{relative}/{name}")
+                };
+                walk(&full, &next_rel, out);
+                continue;
+            }
+            if !lower.ends_with(".dds") {
+                continue;
+            }
+            if let Ok(meta) = fs::metadata(&full) {
+                if meta.is_file() && meta.len() > OVERSIZED_DDS_BYTES {
+                    let next_rel = if relative.is_empty() {
+                        name
+                    } else {
+                        format!("{relative}/{name}")
+                    };
+                    out.push(OversizedDdsFile {
+                        file: next_rel,
+                        size_bytes: meta.len(),
+                    });
+                }
+            }
+        }
+    }
+
+    let mut out = Vec::new();
+    walk(mod_path, "", &mut out);
+    out.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes).then_with(|| a.file.cmp(&b.file)));
+    out
 }
 
 fn strip_ini_comment(line: &str) -> &str {
@@ -650,6 +706,7 @@ pub fn analyze_mod_ini(mod_path: &Path, global_rules: &[String]) -> ModStaticAna
         non_persist_control_vars,
         local_ignore_rules,
         has_local_ignore_file,
+        oversized_dds_files: scan_oversized_dds_files(mod_path),
     }
 }
 
@@ -947,6 +1004,38 @@ fn normalize_ini_key_binding(raw: &str) -> Option<String> {
     Some(ordered.join("+"))
 }
 
+fn parse_high_register(dim: &str, num_str: &str) -> Option<String> {
+    let num: u16 = num_str.parse().ok()?;
+    if (100..=255).contains(&num) {
+        Some(format!("{}{}", dim.to_ascii_lowercase(), num))
+    } else {
+        None
+    }
+}
+
+fn parse_version_tuple(raw: &str) -> Vec<u32> {
+    raw.split('.')
+        .filter_map(|part| part.trim().parse::<u32>().ok())
+        .collect()
+}
+
+fn is_version_strictly_greater(required: &str, installed: &str) -> bool {
+    let req = parse_version_tuple(required);
+    let inst = parse_version_tuple(installed);
+    if req.is_empty() || inst.is_empty() {
+        return false;
+    }
+    let len = req.len().max(inst.len());
+    for idx in 0..len {
+        let r = *req.get(idx).unwrap_or(&0);
+        let i = *inst.get(idx).unwrap_or(&0);
+        if r != i {
+            return r > i;
+        }
+    }
+    false
+}
+
 pub fn audit_game_mods_conflicts(
     game_id: &str,
     mods_path: &str,
@@ -960,12 +1049,34 @@ pub fn audit_game_mods_conflicts(
     static HASH_RX: OnceLock<Regex> = OnceLock::new();
     static KEY_RX: OnceLock<Regex> = OnceLock::new();
     static COND_RX: OnceLock<Regex> = OnceLock::new();
+    static MATCH_IDX_RX: OnceLock<Regex> = OnceLock::new();
+    static RUN_CALL_RX: OnceLock<Regex> = OnceLock::new();
+    static IF_OPEN_RX: OnceLock<Regex> = OnceLock::new();
+    static ELSE_IF_RX: OnceLock<Regex> = OnceLock::new();
+    static ENDIF_RX: OnceLock<Regex> = OnceLock::new();
+    static REG_WRITE_RX: OnceLock<Regex> = OnceLock::new();
+    static REG_TOKEN_RX: OnceLock<Regex> = OnceLock::new();
+    static REQ_EFMI_RX: OnceLock<Regex> = OnceLock::new();
+
     let sec_rx = SECTION_RX.get_or_init(|| Regex::new(r"^\[([^\]]+)\]").unwrap());
     let fi_rx = FI_RX.get_or_init(|| Regex::new(r"(?i)^filter_index\s*=\s*(.+)$").unwrap());
     let skip_rx = SKIP_RX.get_or_init(|| Regex::new(r"(?i)^handling\s*=\s*skip\b").unwrap());
     let hash_rx = HASH_RX.get_or_init(|| Regex::new(r"(?i)^hash\s*=\s*([0-9a-f]{4,16})\b").unwrap());
     let key_rx = KEY_RX.get_or_init(|| Regex::new(r"(?i)^key\s*=\s*(.+)$").unwrap());
     let cond_rx = COND_RX.get_or_init(|| Regex::new(r"(?i)^condition\s*=\s*(.+)$").unwrap());
+    let match_idx_rx = MATCH_IDX_RX
+        .get_or_init(|| Regex::new(r"(?i)^match_index_count\s*=\s*(\d+)\b").unwrap());
+    let run_call_rx = RUN_CALL_RX
+        .get_or_init(|| Regex::new(r"(?i)^(post\s+)?run\s*=\s*([a-zA-Z0-9_.\-\\]+)").unwrap());
+    let if_open_rx = IF_OPEN_RX.get_or_init(|| Regex::new(r"(?i)^if\s+(.+)$").unwrap());
+    let else_if_rx =
+        ELSE_IF_RX.get_or_init(|| Regex::new(r"(?i)^(?:else\s+if|elif)\s+(.+)$").unwrap());
+    let endif_rx = ENDIF_RX.get_or_init(|| Regex::new(r"(?i)^endif\b").unwrap());
+    let reg_write_rx =
+        REG_WRITE_RX.get_or_init(|| Regex::new(r"(?i)^(?:post\s+)?([xyzw])(\d{1,3})\s*=").unwrap());
+    let reg_token_rx = REG_TOKEN_RX.get_or_init(|| Regex::new(r"(?i)\b([xyzw])(\d{1,3})\b").unwrap());
+    let req_efmi_rx = REQ_EFMI_RX
+        .get_or_init(|| Regex::new(r"(?i)\$required_efmi_version\s*=\s*([0-9]+(?:\.[0-9]+)*)").unwrap());
 
     let mut items: Vec<GameConflictAuditItem> = Vec::new();
     let mut scanned_mods = 0usize;
@@ -981,6 +1092,7 @@ pub fn audit_game_mods_conflicts(
                     category: "shader-fixes".to_string(),
                     scope: Some("env".to_string()),
                     hotkey: None,
+                    register: None,
                     message: if is_en {
                         format!("ShaderFixes directory contains {} custom shader files", sf.file_count)
                     } else {
@@ -1016,6 +1128,7 @@ pub fn audit_game_mods_conflicts(
                     category: "shader-cache".to_string(),
                     scope: Some("env".to_string()),
                     hotkey: None,
+                    register: None,
                     message: if is_en {
                         format!("ShaderCache directory contains {} cached files", sc.file_count)
                     } else {
@@ -1133,9 +1246,30 @@ pub fn audit_game_mods_conflicts(
         hashes: Vec<(String, usize)>,
         filter_index: Option<String>,
         has_handling_skip: bool,
+        match_index_count: Option<u64>,
+        has_var_guard: bool,
+        runs: Vec<(String, bool, bool)>,
+        reg_writes: Vec<(String, usize, bool)>,
+        reg_reads: Vec<(String, usize)>,
         key_bindings: Vec<(String, String, usize)>,
         has_condition_guard: bool,
     }
+
+    struct RegModAccess {
+        is_write: bool,
+        has_unguarded_present_write: bool,
+        uses_post_custom_shader: bool,
+        loc: ConflictAuditModLocation,
+    }
+
+    let is_efmi_game = game_id.eq_ignore_ascii_case("endfield")
+        || environment
+            .as_ref()
+            .map(|e| e.d3dx_path.to_ascii_lowercase().contains("efmi"))
+            .unwrap_or(false);
+    let installed_efmi_version = environment
+        .as_ref()
+        .and_then(|e| e.loader_version.clone());
 
     let mut rabbit_fx_locs: Vec<ConflictAuditModLocation> = Vec::new();
     let mut cross_ib_locs: Vec<ConflictAuditModLocation> = Vec::new();
@@ -1145,12 +1279,31 @@ pub fn audit_game_mods_conflicts(
     let mut global_so_map: HashMap<String, Vec<ConflictAuditModLocation>> = HashMap::new();
     let mut hotkey_map: HashMap<String, Vec<(String, bool, ConflictAuditModLocation)>> =
         HashMap::new();
+    let mut reg_map: HashMap<String, Vec<RegModAccess>> = HashMap::new();
+    let mut oversized_dds_locs: Vec<ConflictAuditModLocation> = Vec::new();
 
     for unit in mod_units {
         scanned_mods += 1;
+        for dds in scan_oversized_dds_files(&unit.mod_path) {
+            let mib = dds.size_bytes as f64 / (1024.0 * 1024.0);
+            oversized_dds_locs.push(ConflictAuditModLocation {
+                character_folder: unit.character_folder.clone(),
+                folder_name: unit.folder_name.clone(),
+                name: unit.name.clone(),
+                file: dds.file,
+                line: 1,
+                section: None,
+                snippet: Some(format!("{mib:.1} MiB")),
+                unguarded: None,
+            });
+        }
+
         let (active, _) = collect_mod_ini_files(&unit.mod_path, true);
         let mut active_texts = Vec::new();
         let mut sections_parsed: Vec<ParsedConflictSection> = Vec::new();
+        let mut efmi_legacy_hits: Vec<String> = Vec::new();
+        let mut efmi_legacy_first_loc: Option<ConflictAuditModLocation> = None;
+        let mut efmi_req_ver_hit: Option<(String, ConflictAuditModLocation)> = None;
 
         for rel in &active {
             scanned_ini_files += 1;
@@ -1207,6 +1360,7 @@ pub fn audit_game_mods_conflicts(
             }
 
             let mut current: Option<ParsedConflictSection> = None;
+            let mut cond_stack: Vec<bool> = Vec::new();
             for (idx, raw_line) in content.lines().enumerate() {
                 let line_num = idx + 1;
                 let trimmed = raw_line.trim();
@@ -1217,6 +1371,7 @@ pub fn audit_game_mods_conflicts(
                     if let Some(prev) = current.take() {
                         sections_parsed.push(prev);
                     }
+                    cond_stack.clear();
                     let sec_name = cap[1].trim().to_string();
                     current = Some(ParsedConflictSection {
                         lower_section: sec_name.to_ascii_lowercase(),
@@ -1226,18 +1381,107 @@ pub fn audit_game_mods_conflicts(
                         hashes: Vec::new(),
                         filter_index: None,
                         has_handling_skip: false,
+                        match_index_count: None,
+                        has_var_guard: false,
+                        runs: Vec::new(),
+                        reg_writes: Vec::new(),
+                        reg_reads: Vec::new(),
                         key_bindings: Vec::new(),
                         has_condition_guard: false,
                     });
                     continue;
                 }
-                let Some(cur) = current.as_mut() else {
-                    continue;
-                };
+
                 let clean = strip_ini_comment(trimmed);
                 if clean.is_empty() {
                     continue;
                 }
+
+                if is_efmi_game {
+                    let clean_lower = clean.to_ascii_lowercase();
+                    for legacy in ["crossibclassifier", "record_bones_cs", "redirect_cb1_cs"] {
+                        if clean_lower.contains(legacy) {
+                            if !efmi_legacy_hits.iter().any(|x| x == legacy) {
+                                efmi_legacy_hits.push(legacy.to_string());
+                            }
+                            if efmi_legacy_first_loc.is_none() {
+                                efmi_legacy_first_loc = Some(ConflictAuditModLocation {
+                                    character_folder: unit.character_folder.clone(),
+                                    folder_name: unit.folder_name.clone(),
+                                    name: unit.name.clone(),
+                                    file: rel_posix.clone(),
+                                    line: line_num,
+                                    section: current.as_ref().map(|c| c.section.clone()),
+                                    snippet: Some(legacy.to_string()),
+                                    unguarded: None,
+                                });
+                            }
+                        }
+                    }
+                    if efmi_req_ver_hit.is_none() {
+                        if let Some(cap) = req_efmi_rx.captures(clean) {
+                            let req_ver = cap[1].to_string();
+                            if let Some(inst_ver) = installed_efmi_version.as_deref() {
+                                if is_version_strictly_greater(&req_ver, inst_ver) {
+                                    efmi_req_ver_hit = Some((
+                                        req_ver,
+                                        ConflictAuditModLocation {
+                                            character_folder: unit.character_folder.clone(),
+                                            folder_name: unit.folder_name.clone(),
+                                            name: unit.name.clone(),
+                                            file: rel_posix.clone(),
+                                            line: line_num,
+                                            section: current.as_ref().map(|c| c.section.clone()),
+                                            snippet: None,
+                                            unguarded: None,
+                                        },
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+
+                let Some(cur) = current.as_mut() else {
+                    continue;
+                };
+
+                if let Some(cap) = if_open_rx.captures(clean) {
+                    let guarded = cap[1].contains('$');
+                    cond_stack.push(guarded);
+                    if guarded {
+                        cur.has_var_guard = true;
+                    }
+                    for rcap in reg_token_rx.captures_iter(&cap[1]) {
+                        if let Some(r) = parse_high_register(&rcap[1], &rcap[2]) {
+                            cur.reg_reads.push((r, line_num));
+                        }
+                    }
+                    continue;
+                }
+                if let Some(cap) = else_if_rx.captures(clean) {
+                    let guarded = cap[1].contains('$');
+                    if let Some(top) = cond_stack.last_mut() {
+                        *top = *top || guarded;
+                    } else {
+                        cond_stack.push(guarded);
+                    }
+                    if guarded {
+                        cur.has_var_guard = true;
+                    }
+                    for rcap in reg_token_rx.captures_iter(&cap[1]) {
+                        if let Some(r) = parse_high_register(&rcap[1], &rcap[2]) {
+                            cur.reg_reads.push((r, line_num));
+                        }
+                    }
+                    continue;
+                }
+                if endif_rx.is_match(clean) {
+                    cond_stack.pop();
+                    continue;
+                }
+                let is_line_guarded = cond_stack.iter().any(|&g| g);
+
                 if cur.lower_section.starts_with("key") {
                     if let Some(cap) = cond_rx.captures(clean) {
                         let rhs = cap[1].trim();
@@ -1257,6 +1501,34 @@ pub fn audit_game_mods_conflicts(
                 }
                 if skip_rx.is_match(clean) {
                     cur.has_handling_skip = true;
+                }
+                if let Some(cap) = match_idx_rx.captures(clean) {
+                    if let Ok(cnt) = cap[1].parse::<u64>() {
+                        cur.match_index_count = Some(cnt);
+                    }
+                }
+                if let Some(cap) = run_call_rx.captures(clean) {
+                    let is_post = cap.get(1).is_some();
+                    let target = cap[2].trim().to_ascii_lowercase();
+                    cur.runs.push((target, is_post, is_line_guarded));
+                }
+                if let Some(cap) = reg_write_rx.captures(clean) {
+                    if let Some(reg) = parse_high_register(&cap[1], &cap[2]) {
+                        cur.reg_writes.push((reg, line_num, is_line_guarded));
+                    }
+                    if let Some((_, rhs)) = clean.split_once('=') {
+                        for rcap in reg_token_rx.captures_iter(rhs) {
+                            if let Some(r) = parse_high_register(&rcap[1], &rcap[2]) {
+                                cur.reg_reads.push((r, line_num));
+                            }
+                        }
+                    }
+                } else {
+                    for rcap in reg_token_rx.captures_iter(clean) {
+                        if let Some(r) = parse_high_register(&rcap[1], &rcap[2]) {
+                            cur.reg_reads.push((r, line_num));
+                        }
+                    }
                 }
                 if let Some(cap) = hash_rx.captures(clean) {
                     let hash = cap[1].to_ascii_lowercase();
@@ -1283,8 +1555,232 @@ pub fn audit_game_mods_conflicts(
             }
         }
 
+        if let Some(first_loc) = efmi_legacy_first_loc {
+            let syms = efmi_legacy_hits.join(", ");
+            items.push(GameConflictAuditItem {
+                id: format!("efmi-legacy:{}/{}", unit.character_folder, unit.folder_name),
+                severity: "warning".to_string(),
+                category: "efmi-advisory".to_string(),
+                scope: Some("cross".to_string()),
+                hotkey: None,
+                register: None,
+                message: if is_en {
+                    format!("{} uses legacy EFMI pipeline symbol(s) ({syms})", unit.name)
+                } else {
+                    format!("{} 引用了旧版 EFMI 接口（{syms}）", unit.name)
+                },
+                detail: Some(if is_en {
+                    "CrossIBClassifier, record_bones_cs, and redirect_cb1_cs are legacy Endfield patterns that may malfunction or fail to load on current EFMI releases.".to_string()
+                } else {
+                    "CrossIBClassifier / record_bones_cs / redirect_cb1_cs 属于早期终末地兼容写法，在当前 EFMI 版本中可能失效或触发异常。".to_string()
+                }),
+                hash: None,
+                filter_index: None,
+                locations: vec![first_loc],
+            });
+        }
+        if let Some((req_ver, loc)) = efmi_req_ver_hit {
+            let inst = installed_efmi_version.as_deref().unwrap_or("-");
+            items.push(GameConflictAuditItem {
+                id: format!("efmi-ver:{}/{}", unit.character_folder, unit.folder_name),
+                severity: "warning".to_string(),
+                category: "efmi-advisory".to_string(),
+                scope: Some("cross".to_string()),
+                hotkey: None,
+                register: None,
+                message: if is_en {
+                    format!("{} requires EFMI v{req_ver} (installed: v{inst})", unit.name)
+                } else {
+                    format!("{} 要求 EFMI v{req_ver}（当前检测到 v{inst}）", unit.name)
+                },
+                detail: Some(if is_en {
+                    "The mod declares a higher $required_efmi_version than the currently detected EFMI loader version; update EFMI if visual glitches occur.".to_string()
+                } else {
+                    "该 Mod 声明的 $required_efmi_version 高于本地检测到的 EFMI 版本，如出现异常请升级 EFMI 加载器。".to_string()
+                }),
+                hash: None,
+                filter_index: None,
+                locations: vec![loc],
+            });
+        }
+
+        // Analyze [Present] -> CommandList reachability for unguarded x100..x255 writes
+        let mut sec_by_lower: HashMap<String, usize> = HashMap::new();
+        for (i, sec) in sections_parsed.iter().enumerate() {
+            sec_by_lower.entry(sec.lower_section.clone()).or_insert(i);
+        }
+        let mut unguarded_present_regs: HashMap<String, (ConflictAuditModLocation, String)> =
+            HashMap::new();
+        for (start_idx, sec) in sections_parsed.iter().enumerate() {
+            if !sec.lower_section.starts_with("present") {
+                continue;
+            }
+            let mut visited: HashSet<(usize, bool)> = HashSet::from([(start_idx, false)]);
+            let mut queue: VecDeque<(usize, bool, usize)> = VecDeque::from([(start_idx, false, 0)]);
+            while let Some((cur_idx, inherited_guard, depth)) = queue.pop_front() {
+                let cur_sec = &sections_parsed[cur_idx];
+                for (reg, line_num, write_guarded) in &cur_sec.reg_writes {
+                    if !(inherited_guard || *write_guarded) && !unguarded_present_regs.contains_key(reg)
+                    {
+                        unguarded_present_regs.insert(
+                            reg.clone(),
+                            (
+                                ConflictAuditModLocation {
+                                    character_folder: unit.character_folder.clone(),
+                                    folder_name: unit.folder_name.clone(),
+                                    name: unit.name.clone(),
+                                    file: cur_sec.file.clone(),
+                                    line: *line_num,
+                                    section: Some(cur_sec.section.clone()),
+                                    snippet: Some(format!("{reg} = ...")),
+                                    unguarded: Some(true),
+                                },
+                                cur_sec.section.clone(),
+                            ),
+                        );
+                    }
+                }
+                if depth >= 6 {
+                    continue;
+                }
+                for (target_lower, _is_post, run_guarded) in &cur_sec.runs {
+                    if let Some(&target_idx) = sec_by_lower.get(target_lower) {
+                        let next_guard = inherited_guard || *run_guarded;
+                        if visited.insert((target_idx, next_guard)) {
+                            queue.push_back((target_idx, next_guard, depth + 1));
+                        }
+                    }
+                }
+            }
+        }
+        for (reg, (loc, via_sec)) in &unguarded_present_regs {
+            items.push(GameConflictAuditItem {
+                id: format!(
+                    "iniparams:present-unguarded:{}/{}:{reg}",
+                    unit.character_folder, unit.folder_name
+                ),
+                severity: "warning".to_string(),
+                category: "iniparams-contention".to_string(),
+                scope: Some("cross".to_string()),
+                hotkey: None,
+                register: Some(reg.clone()),
+                message: if is_en {
+                    format!("{} writes global IniParam {reg} in [Present] without guard", unit.name)
+                } else {
+                    format!("{} 在 [Present] 链中无条件写入全局寄存器 {reg}", unit.name)
+                },
+                detail: Some(if is_en {
+                    format!("[{via_sec}] writes {reg} without an enclosing $object_detected / $active condition, which runs every frame even when the mod target is absent.")
+                } else {
+                    format!("[{via_sec}] 写入 {reg} 时缺少 $object_detected / $active 条件门控，未触发该对象时也会每帧执行并可能覆盖其它 Mod 寄存器。")
+                }),
+                hash: None,
+                filter_index: None,
+                locations: vec![loc.clone()],
+            });
+        }
+
+        let mut mod_reg_touch: HashMap<String, RegModAccess> = HashMap::new();
+        for sec in &sections_parsed {
+            let uses_post_cs = sec
+                .runs
+                .iter()
+                .any(|(target, is_post, _)| *is_post && target.starts_with("customshader"));
+            for (reg, line_num, _guarded) in &sec.reg_writes {
+                let entry = mod_reg_touch.entry(reg.clone()).or_insert_with(|| RegModAccess {
+                    is_write: true,
+                    has_unguarded_present_write: unguarded_present_regs.contains_key(reg),
+                    uses_post_custom_shader: uses_post_cs,
+                    loc: ConflictAuditModLocation {
+                        character_folder: unit.character_folder.clone(),
+                        folder_name: unit.folder_name.clone(),
+                        name: unit.name.clone(),
+                        file: sec.file.clone(),
+                        line: *line_num,
+                        section: Some(sec.section.clone()),
+                        snippet: Some(format!("{reg} = ...")),
+                        unguarded: if unguarded_present_regs.contains_key(reg) {
+                            Some(true)
+                        } else {
+                            None
+                        },
+                    },
+                });
+                entry.is_write = true;
+                entry.uses_post_custom_shader = entry.uses_post_custom_shader || uses_post_cs;
+            }
+            for (reg, line_num) in &sec.reg_reads {
+                let entry = mod_reg_touch.entry(reg.clone()).or_insert_with(|| RegModAccess {
+                    is_write: false,
+                    has_unguarded_present_write: unguarded_present_regs.contains_key(reg),
+                    uses_post_custom_shader: uses_post_cs,
+                    loc: ConflictAuditModLocation {
+                        character_folder: unit.character_folder.clone(),
+                        folder_name: unit.folder_name.clone(),
+                        name: unit.name.clone(),
+                        file: sec.file.clone(),
+                        line: *line_num,
+                        section: Some(sec.section.clone()),
+                        snippet: Some(reg.clone()),
+                        unguarded: None,
+                    },
+                });
+                entry.uses_post_custom_shader = entry.uses_post_custom_shader || uses_post_cs;
+            }
+        }
+        for (reg, access) in mod_reg_touch {
+            reg_map.entry(reg).or_default().push(access);
+        }
+
         let is_plugin = is_likely_fx_plugin_mod(&unit.folder_name, &active, &active_texts);
         for sec in sections_parsed {
+            if sec.lower_section.starts_with("textureoverride")
+                && sec.has_handling_skip
+                && !sec.has_var_guard
+                && matches!(sec.match_index_count, Some(cnt) if cnt > 0 && cnt <= 24)
+            {
+                let cnt = sec.match_index_count.unwrap_or(0);
+                items.push(GameConflictAuditItem {
+                    id: format!(
+                        "small-skip:{}/{}:{}:{}",
+                        unit.character_folder, unit.folder_name, sec.file, sec.start_line
+                    ),
+                    severity: "info".to_string(),
+                    category: "small-index-skip".to_string(),
+                    scope: Some("cross".to_string()),
+                    hotkey: None,
+                    register: None,
+                    message: if is_en {
+                        format!(
+                            "{} has unguarded small-index skip (match_index_count = {cnt})",
+                            unit.name
+                        )
+                    } else {
+                        format!(
+                            "{} 存在无门控小索引 handling = skip（match_index_count = {cnt}）",
+                            unit.name
+                        )
+                    },
+                    detail: Some(if is_en {
+                        format!("[{}] applies handling = skip to only {cnt} indices without a $ variable guard; verify it does not unintentionally hide UI or shared geometry.", sec.section)
+                    } else {
+                        format!("[{}] 对仅 {cnt} 个索引使用 handling = skip 且未见 $ 变量条件门控；请确认不会误隐藏通用贴图或界面元素。", sec.section)
+                    }),
+                    hash: None,
+                    filter_index: None,
+                    locations: vec![ConflictAuditModLocation {
+                        character_folder: unit.character_folder.clone(),
+                        folder_name: unit.folder_name.clone(),
+                        name: unit.name.clone(),
+                        file: sec.file.clone(),
+                        line: sec.start_line,
+                        section: Some(sec.section.clone()),
+                        snippet: Some(format!("match_index_count = {cnt}")),
+                        unguarded: None,
+                    }],
+                });
+            }
+
             for (norm_key, raw_key, line_num) in &sec.key_bindings {
                 hotkey_map.entry(norm_key.clone()).or_default().push((
                     raw_key.clone(),
@@ -1311,6 +1807,7 @@ pub fn audit_game_mods_conflicts(
                     category: "embedded-shader-regex".to_string(),
                     scope: Some("cross".to_string()),
                     hotkey: None,
+                    register: None,
                     message: if is_en {
                         format!("{} embeds [{}]", unit.name, sec.section)
                     } else {
@@ -1363,6 +1860,7 @@ pub fn audit_game_mods_conflicts(
                             category: "shader-override".to_string(),
                             scope: Some("cross".to_string()),
                             hotkey: None,
+                            register: None,
                             message: if is_en {
                                 format!("{} declares raw global ShaderOverride ({})", unit.name, hash)
                             } else {
@@ -1392,6 +1890,7 @@ pub fn audit_game_mods_conflicts(
             category: "duplicate-fx-plugin".to_string(),
             scope: Some(scope),
             hotkey: None,
+            register: None,
             message: if is_en {
                 format!("Duplicate shared FX plugin detected: RabbitFX ({} copies)", rabbit_mods.len())
             } else {
@@ -1417,6 +1916,7 @@ pub fn audit_game_mods_conflicts(
             category: "duplicate-fx-plugin".to_string(),
             scope: Some(scope),
             hotkey: None,
+            register: None,
             message: if is_en {
                 format!("Duplicate shared FX plugin detected: CrossIBClassifier.ini ({} copies)", cross_ib_mods.len())
             } else {
@@ -1444,6 +1944,7 @@ pub fn audit_game_mods_conflicts(
             category: "mutually-exclusive-fx".to_string(),
             scope: Some(scope),
             hotkey: None,
+            register: None,
             message: if is_en {
                 "Mutually exclusive FX plugins enabled: KatFXMatcap and RabbitFX".to_string()
             } else {
@@ -1472,6 +1973,7 @@ pub fn audit_game_mods_conflicts(
             category: "shader-override".to_string(),
             scope: Some(scope),
             hotkey: None,
+            register: None,
             message: if is_en {
                 format!("Global ShaderOverride hash collision: {hash} ({} mods)", distinct.len())
             } else {
@@ -1501,6 +2003,7 @@ pub fn audit_game_mods_conflicts(
                 category: "hash-collision".to_string(),
                 scope: Some("intra".to_string()),
                 hotkey: None,
+                register: None,
                 message: if is_en {
                     format!("Hash collision in {char_folder}: {hash} ({} mods)", distinct.len())
                 } else {
@@ -1546,6 +2049,7 @@ pub fn audit_game_mods_conflicts(
                     category: "hotkey-collision".to_string(),
                     scope: Some("intra".to_string()),
                     hotkey: Some(display_key.to_string()),
+                    register: None,
                     message: if is_en {
                         format!(
                             "Hotkey collision in {char_folder}: {display_key} ({} mods)",
@@ -1626,6 +2130,7 @@ pub fn audit_game_mods_conflicts(
                         category: "hotkey-collision".to_string(),
                         scope: Some("cross".to_string()),
                         hotkey: Some(display_key.to_string()),
+                        register: None,
                         message: if is_en {
                             format!(
                                 "Unguarded global hotkey collision: {display_key} ({} mods)",
@@ -1653,6 +2158,7 @@ pub fn audit_game_mods_conflicts(
                         category: "hotkey-collision".to_string(),
                         scope: Some("cross".to_string()),
                         hotkey: Some(display_key.to_string()),
+                        register: None,
                         message: if is_en {
                             format!(
                                 "Cross-character guarded hotkey reuse: {display_key} ({} mods)",
@@ -1676,6 +2182,89 @@ pub fn audit_game_mods_conflicts(
                 }
             }
         }
+    }
+
+    for (reg, accesses) in reg_map {
+        let mut seen = HashSet::new();
+        let mut deduped: Vec<RegModAccess> = Vec::new();
+        for acc in accesses {
+            let k = format!("{}/{}", acc.loc.character_folder, acc.loc.folder_name);
+            if seen.insert(k) {
+                deduped.push(acc);
+            }
+        }
+        if deduped.len() < 2 || !deduped.iter().any(|a| a.is_write) {
+            continue;
+        }
+        let locs: Vec<ConflictAuditModLocation> = deduped.iter().map(|a| a.loc.clone()).collect();
+        let scope = infer_locations_scope(&locs).to_string();
+        let has_risky_write = deduped
+            .iter()
+            .any(|a| a.has_unguarded_present_write || a.uses_post_custom_shader);
+        let severity = if scope == "intra" {
+            "high"
+        } else if has_risky_write {
+            "warning"
+        } else {
+            "info"
+        };
+        let detail = if is_en {
+            if scope == "intra" {
+                format!("Multiple enabled mods for the same character read/write global register {reg}, which will collide whenever this character is rendered.")
+            } else if has_risky_write {
+                format!("An active mod writes global register {reg} unconditionally (or via post CustomShader) while another mod accesses {reg}; shared register state may leak across characters.")
+            } else {
+                format!("Multiple characters' mods access global register {reg} under conditional paths; only conflicts if affected characters are active concurrently.")
+            }
+        } else if scope == "intra" {
+            format!("同一角色下多个已启用 Mod 同时读写全局寄存器 {reg}，同场渲染时必然互相覆盖。")
+        } else if has_risky_write {
+            format!("存在 Mod 在 [Present] 无门控或 post CustomShader 中写入全局寄存器 {reg}，可能与其它读取/写入 {reg} 的 Mod 串值。")
+        } else {
+            format!("多个跨角色 Mod 共同使用全局寄存器 {reg}（均有条件分支限制，仅多名对应角色同场渲染时可能相互影响）。")
+        };
+        items.push(GameConflictAuditItem {
+            id: format!("iniparams:contention:{reg}"),
+            severity: severity.to_string(),
+            category: "iniparams-contention".to_string(),
+            scope: Some(scope),
+            hotkey: None,
+            register: Some(reg.clone()),
+            message: if is_en {
+                format!("Global IniParam register contention: {reg} ({} mods)", locs.len())
+            } else {
+                format!("全局 IniParams 寄存器复用/竞争：{reg}（涉及 {} 个 Mod）", locs.len())
+            },
+            detail: Some(detail),
+            hash: None,
+            filter_index: None,
+            locations: locs,
+        });
+    }
+
+    if !oversized_dds_locs.is_empty() {
+        let count = oversized_dds_locs.len();
+        items.push(GameConflictAuditItem {
+            id: "perf:oversized-dds".to_string(),
+            severity: "info".to_string(),
+            category: "oversized-dds".to_string(),
+            scope: Some("env".to_string()),
+            hotkey: None,
+            register: None,
+            message: if is_en {
+                format!("Detected {count} oversized .dds texture file(s) (> 32 MiB)")
+            } else {
+                format!("检测到 {count} 个超大 .dds 贴图文件（单文件 > 32 MiB）")
+            },
+            detail: Some(if is_en {
+                "Large uncompressed textures (e.g. 8K maps) increase load stutters and VRAM pressure; keep cache_shaders = 1 enabled in d3dx.ini or downscale textures if hitching occurs.".to_string()
+            } else {
+                "超大单张贴图（如 8K 未压缩贴图）会拖慢切人/过图加载并增加显存压力；建议在 d3dx.ini 保持 cache_shaders = 1，或按需压低贴图分辨率。".to_string()
+            }),
+            hash: None,
+            filter_index: None,
+            locations: oversized_dds_locs,
+        });
     }
 
     items.sort_by(|a, b| {
@@ -1787,6 +2376,116 @@ pub fn format_conflict_audit_report_text(
         lines.push(String::new());
     }
     lines.join("\r\n")
+}
+
+pub fn format_conflict_audit_report_markdown(
+    game_name: &str,
+    report: &GameConflictAuditReport,
+    is_en: bool,
+) -> String {
+    let mut out = Vec::new();
+    if is_en {
+        out.push(format!(
+            "## ModDeck Conflict Diagnostic Summary — {} (`{}`)",
+            game_name, report.game_id
+        ));
+        out.push(format!(
+            "- **Scanned**: {} enabled mod(s), {} `.ini` file(s)",
+            report.scanned_mods, report.scanned_ini_files
+        ));
+        out.push(format!(
+            "- **Findings**: {} HIGH · {} WARNING · {} INFO",
+            report.summary.high, report.summary.warning, report.summary.info
+        ));
+    } else {
+        out.push(format!(
+            "## ModDeck 冲突诊断摘要 — {} (`{}`)",
+            game_name, report.game_id
+        ));
+        out.push(format!(
+            "- **扫描范围**：{} 个已启用 Mod · {} 个 `.ini` 文件",
+            report.scanned_mods, report.scanned_ini_files
+        ));
+        out.push(format!(
+            "- **问题统计**：高危 {} · 警告 {} · 提示 {}",
+            report.summary.high, report.summary.warning, report.summary.info
+        ));
+    }
+
+    if let Some(env) = &report.environment {
+        let mut env_parts = vec![format!("d3dx.ini={}", env.status)];
+        if let Some(lv) = &env.loader_version {
+            env_parts.push(format!("loader=v{lv}"));
+        }
+        if let Some(rk) = &env.reload_config_display {
+            env_parts.push(format!("reload_config={rk}"));
+        }
+        if let Some(iv) = env.auto_save_interval {
+            env_parts.push(format!("settings_auto_save_interval={iv}"));
+        }
+        if let Some(sc) = &env.shader_cache {
+            let cs = match sc.enabled_in_ini {
+                None => "unset",
+                Some(true) => "1",
+                Some(false) => "0",
+            };
+            env_parts.push(format!("cache_shaders={cs} ({} files)", sc.file_count));
+        }
+        if let Some(sf) = &env.shader_fixes {
+            env_parts.push(format!("ShaderFixes={} files", sf.file_count));
+        }
+        out.push(format!("- **Environment**: `{}`", env_parts.join(" | ")));
+    }
+    out.push(String::new());
+
+    if report.items.is_empty() {
+        out.push(if is_en {
+            "No conflicts or environment issues detected."
+        } else {
+            "未检测到明显冲突或环境风险。"
+        }.to_string());
+        return out.join("\n");
+    }
+
+    for item in &report.items {
+        let mut tags = vec![format!("`{}`", item.severity.to_ascii_uppercase()), format!("`{}`", item.category)];
+        if let Some(h) = &item.hash {
+            tags.push(format!("hash=`{h}`"));
+        }
+        if let Some(r) = &item.register {
+            tags.push(format!("reg=`{r}`"));
+        }
+        if let Some(hk) = &item.hotkey {
+            tags.push(format!("key=`{hk}`"));
+        }
+        out.push(format!("- [{}] {}", tags.join(" "), item.message));
+        for loc in item.locations.iter().take(12) {
+            let rel_mod = if loc.character_folder.is_empty() {
+                loc.folder_name.clone()
+            } else {
+                format!("{}/{}", loc.character_folder, loc.folder_name)
+            };
+            let sec = loc
+                .section
+                .as_deref()
+                .map(|s| format!(" [{s}]"))
+                .unwrap_or_default();
+            let extra = loc
+                .snippet
+                .as_deref()
+                .map(|s| format!(" ({s})"))
+                .unwrap_or_default();
+            out.push(format!(
+                "  - `{rel_mod}/{}:{}`{sec}{extra}",
+                loc.file, loc.line
+            ));
+        }
+        if item.locations.len() > 12 {
+            out.push(format!("  - ... +{} more", item.locations.len() - 12));
+        }
+    }
+
+    out.join("\n")
 }
 
 #[cfg(test)]
@@ -1970,6 +2669,140 @@ mod tests {
         assert_eq!(cross_guarded.category, "hotkey-collision");
         assert_eq!(cross_guarded.scope.as_deref(), Some("cross"));
         assert!(cross_guarded.hotkey.is_some());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scans_iniparams_small_skip_efmi_dds_and_formats_sanitized_markdown() {
+        let root = std::env::temp_dir().join(format!("moddeck-alpha3-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let mods_dir = root.join("Mods");
+
+        let mod_a = mods_dir.join("Perlica").join("ModA");
+        let mod_b = mods_dir.join("Perlica").join("ModB");
+        let mod_c = mods_dir.join("Endmin").join("ModC");
+        for d in [&mod_a, &mod_b, &mod_c] {
+            fs::create_dir_all(d).unwrap();
+        }
+
+        // ModA: unguarded [Present] write to x120, same-char x130 write, small unguarded skip, legacy record_bones_cs, version check, oversized dds
+        fs::write(
+            mod_a.join("a.ini"),
+            concat!(
+                "[Constants]\r\n",
+                "global $required_efmi_version = 0.3.0\r\n",
+                "[Present]\r\n",
+                "x120 = 1\r\n",
+                "[TextureOverrideTiny]\r\n",
+                "hash = 11223344\r\n",
+                "match_index_count = 6\r\n",
+                "handling = skip\r\n",
+                "[TextureOverrideGuardedTiny]\r\n",
+                "hash = 22334455\r\n",
+                "match_index_count = 12\r\n",
+                "if $toggle == 1\r\n",
+                "handling = skip\r\n",
+                "endif\r\n",
+                "[CustomShaderBone]\r\n",
+                "run = CommandList\\EFMI\\record_bones_cs\r\n",
+                "x130 = 2\r\n",
+            ),
+        )
+        .unwrap();
+        let dds_file = fs::File::create(mod_a.join("huge_diffuse.dds")).unwrap();
+        dds_file.set_len(33 * 1024 * 1024).unwrap();
+
+        // ModB (same character Perlica): also touches x130 -> high same-char contention
+        fs::write(
+            mod_b.join("b.ini"),
+            "[TextureOverrideOther]\nhash = aabbccdd\nx130 = 5\n",
+        )
+        .unwrap();
+
+        // ModC (cross-character Endmin): reads x120 -> contention with ModA's unguarded Present write
+        fs::write(
+            mod_c.join("c.ini"),
+            "[CommandListCheck]\nif x120 == 1\nendif\n",
+        )
+        .unwrap();
+
+        let static_a = analyze_mod_ini(&mod_a, &[]);
+        assert_eq!(static_a.oversized_dds_files.len(), 1);
+        assert_eq!(static_a.oversized_dds_files[0].file, "huge_diffuse.dds");
+
+        let env = EnvironmentCheck {
+            game_id: "endfield".to_string(),
+            mods_path: mods_dir.to_string_lossy().to_string(),
+            root: root.to_string_lossy().to_string(),
+            d3dx_path: root.join("d3dx.ini").to_string_lossy().to_string(),
+            status: "ok".to_string(),
+            detail: None,
+            shader_cache: None,
+            shader_fixes: None,
+            auto_save_interval: Some(10),
+            reload_config_key: Some("no_modifiers VK_F10".to_string()),
+            reload_config_display: Some("F10".to_string()),
+            loader_version: Some("0.2.3".to_string()),
+        };
+
+        let report = audit_game_mods_conflicts(
+            "endfield",
+            &mods_dir.to_string_lossy(),
+            Some(env.clone()),
+            &[],
+            true,
+        );
+
+        assert!(report
+            .items
+            .iter()
+            .any(|i| i.id == "iniparams:present-unguarded:Perlica/ModA:x120" && i.severity == "warning"));
+        assert!(report
+            .items
+            .iter()
+            .any(|i| i.id == "iniparams:contention:x120" && i.severity == "warning" && i.register.as_deref() == Some("x120")));
+        assert!(report
+            .items
+            .iter()
+            .any(|i| i.id == "iniparams:contention:x130" && i.severity == "high" && i.scope.as_deref() == Some("intra")));
+        assert!(report
+            .items
+            .iter()
+            .any(|i| i.category == "small-index-skip" && i.message.contains("match_index_count = 6")));
+        assert!(!report
+            .items
+            .iter()
+            .any(|i| i.category == "small-index-skip" && i.message.contains("12")));
+        assert!(report
+            .items
+            .iter()
+            .any(|i| i.id == "efmi-legacy:Perlica/ModA" && i.category == "efmi-advisory"));
+        assert!(report
+            .items
+            .iter()
+            .any(|i| i.id == "efmi-ver:Perlica/ModA" && i.category == "efmi-advisory"));
+        assert!(report
+            .items
+            .iter()
+            .any(|i| i.id == "perf:oversized-dds" && i.category == "oversized-dds"));
+
+        // Non-EFMI game should not emit efmi-advisory
+        let ww_report = audit_game_mods_conflicts(
+            "wuthering-waves",
+            &mods_dir.to_string_lossy(),
+            None,
+            &[],
+            true,
+        );
+        assert!(!ww_report.items.iter().any(|i| i.category == "efmi-advisory"));
+
+        let md = format_conflict_audit_report_markdown("Arknights: Endfield", &report, true);
+        assert!(md.contains("iniparams-contention"));
+        assert!(md.contains("reg=`x130`"));
+        assert!(md.contains("Perlica/ModA/a.ini"));
+        assert!(!md.contains(&mods_dir.to_string_lossy().to_string()));
+        assert!(!md.contains(&root.to_string_lossy().to_string()));
 
         let _ = fs::remove_dir_all(&root);
     }

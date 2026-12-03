@@ -26,7 +26,7 @@ export function ConflictAuditModal({
   onReportLoaded
 }: {
   game: GameDef
-  initialCategory?: 'all' | 'render' | 'hotkeys'
+  initialCategory?: 'all' | 'render' | 'registers' | 'hotkeys'
   initialCharacterFolder?: string | null
   onClose: () => void
   onNotify: (text: string, kind?: 'ok' | 'err' | 'info') => void
@@ -37,10 +37,11 @@ export function ConflictAuditModal({
   const [loading, setLoading] = useState(true)
   const [report, setReport] = useState<GameConflictAuditReport | null>(null)
   const [filter, setFilter] = useState<'all' | ConflictSeverity>('all')
-  const [catFilter, setCatFilter] = useState<'all' | 'render' | 'hotkeys'>(initialCategory)
+  const [catFilter, setCatFilter] = useState<'all' | 'render' | 'registers' | 'hotkeys'>(initialCategory)
   const [charFilter, setCharFilter] = useState<string | null>(initialCharacterFolder)
   const [clearingCache, setClearingCache] = useState(false)
   const [exporting, setExporting] = useState(false)
+  const [copyingMd, setCopyingMd] = useState(false)
   const [disablingKey, setDisablingKey] = useState<string | null>(null)
 
   useEffect(() => {
@@ -125,20 +126,37 @@ export function ConflictAuditModal({
     }
   }
 
+  async function handleCopyMarkdown() {
+    if (!report) return
+    setCopyingMd(true)
+    try {
+      const md = await window.moddeck.formatConflictAuditMarkdown(game.id, report)
+      await navigator.clipboard.writeText(md)
+      onNotify(t('audit.copyMarkdownSuccess'), 'ok')
+    } catch (error) {
+      onNotify(errorMessage(error) || t('audit.copyMarkdownFailed'), 'err')
+    } finally {
+      setCopyingMd(false)
+    }
+  }
+
   const items = report?.items || []
   const charScopedItems = charFilter
     ? items.filter((item) => item.locations.some((loc) => loc.characterFolder === charFilter))
     : items
   const hotkeyCount = charScopedItems.filter((item) => item.category === 'hotkey-collision').length
-  const renderCount = charScopedItems.length - hotkeyCount
+  const registerCount = charScopedItems.filter((item) => item.category === 'iniparams-contention').length
+  const renderCount = charScopedItems.length - hotkeyCount - registerCount
 
   const visibleItems = charScopedItems.filter((item) => {
     const matchesSeverity = filter === 'all' || item.severity === filter
     const isHotkey = item.category === 'hotkey-collision'
+    const isRegister = item.category === 'iniparams-contention'
     const matchesCategory =
       catFilter === 'all' ||
       (catFilter === 'hotkeys' && isHotkey) ||
-      (catFilter === 'render' && !isHotkey)
+      (catFilter === 'registers' && isRegister) ||
+      (catFilter === 'render' && !isHotkey && !isRegister)
     return matchesSeverity && matchesCategory
   })
 
@@ -177,6 +195,7 @@ export function ConflictAuditModal({
                 ? t('audit.severityWarning')
                 : t('audit.severityInfo')}
           </span>
+          {item.register ? <code className="tag">{item.register}</code> : null}
           <strong className="audit-card-title">{item.message}</strong>
         </div>
         {item.detail ? <div className="muted small">{item.detail}</div> : null}
@@ -276,6 +295,14 @@ export function ConflictAuditModal({
         <>
           <button
             className="btn ghost"
+            onClick={() => void handleCopyMarkdown()}
+            disabled={!report || loading || copyingMd}
+          >
+            <Icon name="fileText" size={14} />
+            {t('audit.copyMarkdown')}
+          </button>
+          <button
+            className="btn ghost"
             onClick={() => void handleExport()}
             disabled={!report || loading || exporting}
           >
@@ -351,6 +378,13 @@ export function ConflictAuditModal({
               onClick={() => setCatFilter('render')}
             >
               {t('audit.catRender')} ({renderCount})
+            </button>
+            <button
+              type="button"
+              className={`chip-btn${catFilter === 'registers' ? ' active' : ''}`}
+              onClick={() => setCatFilter('registers')}
+            >
+              {t('audit.catRegisters')} ({registerCount})
             </button>
             <button
               type="button"

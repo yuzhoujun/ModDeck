@@ -2886,6 +2886,23 @@ async fn export_conflict_audit_report(
 }
 
 #[tauri::command]
+fn format_conflict_audit_markdown(
+    state: State<'_, AppState>,
+    game_id: String,
+    report: GameConflictAuditReport,
+) -> String {
+    let (game_name, is_en) = {
+        let guard = state.0.lock().expect("state lock");
+        let name = get_game(&guard.settings, &game_id)
+            .map(|g| g.name)
+            .unwrap_or_else(|| game_id.clone());
+        let en = is_non_zh_effective_locale(&guard.settings.ui.language);
+        (name, en)
+    };
+    ini_analysis::format_conflict_audit_report_markdown(&game_name, &report, is_en)
+}
+
+#[tauri::command]
 fn get_d3dx_auto_save_interval(state: State<'_, AppState>, game_id: String) -> i64 {
     let guard = state.0.lock().expect("state lock");
     let mods_path = guard
@@ -4574,6 +4591,7 @@ pub fn run() {
             add_variable_ignore_rule,
             audit_game_conflicts,
             export_conflict_audit_report,
+            format_conflict_audit_markdown,
             get_d3dx_auto_save_interval,
             set_d3dx_auto_save_interval,
             set_d3dx_auto_save_interval_all,

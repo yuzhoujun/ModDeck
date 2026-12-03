@@ -3,10 +3,12 @@ use crate::models::{
     AutoDetectPathsResult, ClearShaderCacheResult, EnvironmentCheck, EnvironmentShaderCacheInfo,
     EnvironmentShaderFixesInfo, GameDef, GameSettings, Settings,
 };
+use regex::Regex;
 use serde_json::Value;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Default)]
 pub struct RegistryAppEntry {
@@ -927,6 +929,54 @@ pub fn parse_d3dx_auto_save_interval(text: &str) -> Option<i64> {
     None
 }
 
+fn extract_dotted_version(raw: &str) -> Option<String> {
+    static VER_RX: OnceLock<Regex> = OnceLock::new();
+    let rx = VER_RX.get_or_init(|| Regex::new(r"([0-9]+(?:\.[0-9]+){1,3})").unwrap());
+    rx.captures(raw).map(|c| c[1].to_string())
+}
+
+fn parse_loader_version_from_text(text: &str) -> Option<String> {
+    for raw_line in text.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if (lower.starts_with(';') || lower.starts_with('#')) && lower.contains("efmi") {
+            if let Some(v) = extract_dotted_version(trimmed) {
+                return Some(v);
+            }
+        }
+        let clean = trimmed.split(';').next().unwrap_or("").trim();
+        let Some((lhs, rhs)) = clean.split_once('=') else {
+            continue;
+        };
+        let lhs_lower = lhs.trim().to_ascii_lowercase();
+        if lhs_lower == "global $version" || lhs_lower == "$version" || lhs_lower == "version" {
+            if let Some(v) = extract_dotted_version(rhs) {
+                return Some(v);
+            }
+        }
+    }
+    None
+}
+
+pub fn detect_loader_version(root: &Path, d3dx_text: &str) -> Option<String> {
+    let candidates = [
+        root.join("Core").join("EFMI").join("EFMI.ini"),
+        root.join("EFMI.ini"),
+    ];
+    for path in candidates {
+        if let Ok(bytes) = fs::read(&path) {
+            let text = String::from_utf8_lossy(&bytes);
+            if let Some(v) = parse_loader_version_from_text(&text) {
+                return Some(v);
+            }
+        }
+    }
+    parse_loader_version_from_text(d3dx_text)
+}
+
 pub fn read_d3dx_reload_config(mods_path: &Path) -> Option<String> {
     let mods_str = mods_path.to_str()?;
     let root = resolve_env_root(mods_str)?;
@@ -983,6 +1033,7 @@ pub fn check_environment_for_settings(
                 auto_save_interval: None,
                 reload_config_key: None,
                 reload_config_display: None,
+                loader_version: None,
             });
             continue;
         }
@@ -1010,6 +1061,7 @@ pub fn check_environment_for_settings(
                 auto_save_interval: None,
                 reload_config_key: None,
                 reload_config_display: None,
+                loader_version: None,
             });
             continue;
         }
@@ -1039,6 +1091,7 @@ pub fn check_environment_for_settings(
                 let reload_config_display = reload_config_key
                     .as_deref()
                     .map(format_d3dx_reload_display);
+                let loader_version = detect_loader_version(&root, &text);
                 result.push(EnvironmentCheck {
                     game_id: target,
                     mods_path,
@@ -1063,6 +1116,7 @@ pub fn check_environment_for_settings(
                     auto_save_interval,
                     reload_config_key,
                     reload_config_display,
+                    loader_version,
                 });
             }
             Err(err) => {
@@ -1078,6 +1132,7 @@ pub fn check_environment_for_settings(
                     auto_save_interval: None,
                     reload_config_key: None,
                     reload_config_display: None,
+                    loader_version: None,
                 });
             }
         }

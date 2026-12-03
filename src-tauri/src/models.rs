@@ -628,6 +628,8 @@ pub struct EnvironmentCheck {
     pub reload_config_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reload_config_display: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loader_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -973,6 +975,13 @@ pub struct IniHashDeclaration {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct OversizedDdsFile {
+    pub file: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ModStaticAnalysis {
     pub variables: Vec<IniVariableInfo>,
     pub dependencies: Vec<IniCommandDependency>,
@@ -980,6 +989,8 @@ pub struct ModStaticAnalysis {
     pub non_persist_control_vars: Vec<String>,
     pub local_ignore_rules: Vec<String>,
     pub has_local_ignore_file: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub oversized_dds_files: Vec<OversizedDdsFile>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1029,6 +1040,8 @@ pub struct GameConflictAuditItem {
     pub scope: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hotkey: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub register: Option<String>,
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,

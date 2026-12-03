@@ -61,7 +61,10 @@ export function LibraryView({
   onReorderCharacters: (folders: string[]) => void
   onAdd: () => void
   onOpenRosterPresets?: () => void
-  onOpenConflictAudit?: (characterFolder?: string, category?: 'all' | 'render' | 'hotkeys') => void
+  onOpenConflictAudit?: (
+    characterFolder?: string,
+    category?: 'all' | 'render' | 'registers' | 'hotkeys'
+  ) => void
   conflictByCharacter?: Record<string, CharacterConflictSummary>
   globalConflictSeverity?: 'high' | 'warning' | null
   activeConflictCount?: number

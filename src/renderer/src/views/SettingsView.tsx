@@ -1457,13 +1457,21 @@ export function SettingsView({
                     <strong>{getLocaleGameName(game, effectiveLocale)}</strong>
                     <span className="muted">{game.loader}</span>
                     {supported && env?.root ? (
-                      <span
-                        className="env-root-pill"
-                        title={env.root}
+                      <button
+                        type="button"
+                        className="env-root-pill is-clickable"
+                        title={t('settings.environment.openRootTooltip', {
+                          loader: game.loader,
+                          path: env.root
+                        })}
+                        onClick={() => void window.moddeck.openEnvironmentFolder(game.id)}
                       >
-                        {t('settings.environment.rootDirLabel')}
-                        {env.root}
-                      </span>
+                        <Icon name="folder" size={12} />
+                        <span>
+                          {t('settings.environment.rootDirLabel')}
+                          {env.root}
+                        </span>
+                      </button>
                     ) : (
                       <span className="chip">{t('settings.environment.notConfigured')}</span>
                     )}
@@ -1573,11 +1581,19 @@ export function SettingsView({
                                 <option value={60}>{t('settings.general.autoSaveIntervalOpt60')}</option>
                                 <option value={-1}>{t('settings.general.autoSaveIntervalOptDisabled')}</option>
                               </select>
-                              {iniConfiguredCount >= 2 ? (
                                 <button
                                   type="button"
                                   className="btn ghost tiny-btn"
-                                  disabled={syncingIntervalAll || savingIntervalGameId === game.id}
+                                  disabled={
+                                    syncingIntervalAll ||
+                                    savingIntervalGameId === game.id ||
+                                    iniConfiguredCount < 2
+                                  }
+                                  title={
+                                    iniConfiguredCount < 2
+                                      ? t('settings.environment.syncAllSingleGameTip')
+                                      : undefined
+                                  }
                                   onClick={() =>
                                     void handleSyncAutoSaveIntervalAll(env?.autoSaveInterval ?? 60)
                                   }
@@ -1587,7 +1603,6 @@ export function SettingsView({
                                     ? t('common.processing')
                                     : t('settings.environment.syncAllGames')}
                                 </button>
-                              ) : null}
                             </div>
                           </div>
                         </>
@@ -1603,15 +1618,6 @@ export function SettingsView({
                           </span>
                         </div>
                       ) : null}
-                      <div className="row" style={{ marginTop: '8px' }}>
-                        <button
-                          className="btn ghost small-btn"
-                          onClick={() => void window.moddeck.openEnvironmentFolder(game.id)}
-                        >
-                          <Icon name="folder" size={14} />
-                          {t('settings.environment.openFolder', { loader: game.loader })}
-                        </button>
-                      </div>
                     </>
                   ) : (
                     <p className="muted small">

@@ -104,35 +104,35 @@ export function CharacterCard({
             {initialOf(name)}
           </span>
         )}
-        {conflict?.crossRenderSeverity || conflict?.hotkeyScope ? (
-          <div className="char-conflict-badges">
-            {conflict.crossRenderSeverity ? (
-              <button
-                type="button"
-                className={`conflict-badge-dot sev-${conflict.crossRenderSeverity}`}
-                title={crossTip}
-                aria-label={crossTip}
-                onClick={(event) => handleBadgeClick(event, 'render')}
-              />
-            ) : null}
-            {conflict.hotkeyScope ? (
-              <button
-                type="button"
-                className={`conflict-hotkey-badge scope-${conflict.hotkeyScope}`}
-                title={hotkeyTip}
-                aria-label={hotkeyTip}
-                onClick={(event) => handleBadgeClick(event, 'hotkeys')}
-              >
-                <Icon name="keyboard" size={12} />
-              </button>
-            ) : null}
-          </div>
-        ) : null}
         {!character.known ? <span className="tag new">{t('character.tagNew')}</span> : null}
         {character.kind === 'utility' ? (
           <span className="tag utility">{t('character.tagUtility')}</span>
         ) : null}
       </div>
+      {conflict?.crossRenderSeverity || conflict?.hotkeyScope ? (
+        <div className="char-conflict-badges">
+          {conflict.crossRenderSeverity ? (
+            <button
+              type="button"
+              className={`conflict-badge-dot sev-${conflict.crossRenderSeverity}`}
+              data-tip={crossTip}
+              aria-label={crossTip}
+              onClick={(event) => handleBadgeClick(event, 'render')}
+            />
+          ) : null}
+          {conflict.hotkeyScope ? (
+            <button
+              type="button"
+              className={`conflict-hotkey-badge scope-${conflict.hotkeyScope}`}
+              data-tip={hotkeyTip}
+              aria-label={hotkeyTip}
+              onClick={(event) => handleBadgeClick(event, 'hotkeys')}
+            >
+              <Icon name="keyboard" size={12} />
+            </button>
+          ) : null}
+        </div>
+      ) : null}
       <div className="char-meta">
         <div className="char-name" title={name}>
           {name}

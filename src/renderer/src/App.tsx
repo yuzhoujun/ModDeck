@@ -63,7 +63,7 @@ export default function App() {
   const [showConflictAudit, setShowConflictAudit] = useState(false)
   const [auditModalFilter, setAuditModalFilter] = useState<{
     characterFolder?: string | null
-    category?: 'all' | 'render' | 'hotkeys'
+    category?: 'all' | 'render' | 'registers' | 'hotkeys'
   } | null>(null)
   const [auditReport, setAuditReport] = useState<GameConflictAuditReport | null>(null)
   const [suppressLaunchConflictWarn, setSuppressLaunchConflictWarn] = useState(false)
@@ -959,7 +959,7 @@ export default function App() {
 
   function openConflictAudit(
     characterFolder?: string,
-    category: 'all' | 'render' | 'hotkeys' = 'all'
+    category: 'all' | 'render' | 'registers' | 'hotkeys' = 'all'
   ) {
     setAuditModalFilter({
       characterFolder: characterFolder ?? null,

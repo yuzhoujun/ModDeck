@@ -396,6 +396,8 @@ export function ensureTauriBridge(): void {
     auditGameConflicts: (gameId) => invoke<GameConflictAuditReport>('audit_game_conflicts', { gameId }),
     exportConflictAuditReport: (gameId, report) =>
       invoke<ExportPresetResult>('export_conflict_audit_report', { gameId, report }),
+    formatConflictAuditMarkdown: (gameId, report) =>
+      invoke<string>('format_conflict_audit_markdown', { gameId, report }),
     getStorageOverview: () => invoke<StorageOverview>('get_storage_overview'),
     cleanLegacyElectronData: () => invoke<LegacyCleanupResult>('clean_legacy_electron_data'),
     restoreModBackup: (backupId) => invoke<ToggleResult>('restore_mod_backup', { backupId }),
