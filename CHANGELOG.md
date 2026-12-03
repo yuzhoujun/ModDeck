@@ -6,6 +6,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [3.2.0] - 2026-12-03
+
 ### Added
 
 - **Non-API `releases.atom` Release Notes Fallback (`updater.rs`)**: Extracted and sanitized `<content type="html">` bilingual Markdown notes (plus `<updated>` timestamp) directly from `github-atom` and `mirror-atom` update feeds so **Settings -> About** continues rendering formatted release notes even when `api.github.com` is rate-limited or unreachable.

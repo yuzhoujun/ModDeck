@@ -6,6 +6,8 @@
 
 ## [Unreleased]
 
+## [3.2.0] - 2026-12-03
+
 ### 新增（Added）
 
 - **非 API 更新兜底链路补全更新明细（`releases.atom`）**：新增对 `github-atom` 与 `mirror-atom` 源中 `<content type="html">` 的安全提取与清洗转写，在 `api.github.com` 触发限流或不可达回退至 Atom 链路时，「设置 -> 关于」仍能按当前语言正常渲染版本更新日志。

@@ -43,7 +43,8 @@ Upgrading from ModDeck v2 (Electron)? See [docs/MIGRATION_V2_TO_V3.md](docs/MIGR
 ### 1. Mod Library & Category Management
 
 - **Disk as Source of Truth**: Scans categories and mods directly from your `Mods` directory (`DISABLED_` prefix toggling with file-lock fallback onto internal `.ini` files while a game is running), while isolating external sandboxes (`EFMI-MCP`, `_*`, `.*`, and custom `ignoredModDirs`) from ModDeck scans and audits.
-- **Filtering & Search**: Filter by All, Characters Only, Utility / UI / Other, With Mods, or Without Mods; search across localized names, aliases, Pinyin, and folder names.
+- **Filtering, Discrete Modes & Search**: Filter by All, Characters Only, Utility / UI / Other, With Mods, Without Mods, or **With Conflicts**; persist **Single / Multi** selection modes independently per category in `characters.json` (synced with Quick Overlay); and search across localized names, aliases, Pinyin, and folder names.
+- **Three-Channel Orthogonal Conflict Indicators & Unified Dark Tooltips**: Card borders highlight intra-category render/FX conflicts, top-right status dots flag cross-category render/register warnings (high-risk alerts pulse; warnings stay static), and keyboard badges isolate hotkey collisions to unguarded categories—each clickable to jump directly into the filtered audit view, backed by a root `<GlobalTooltip />` portal across all windows.
 - **Drag-and-Drop Ordering & Cover Editor**: Customize category/mod ordering locally and crop 1:1 `.preview.png` category covers via pan/zoom preview.
 - **Native Folder Watcher**: Monitors the active `Mods` tree and `d3dx_user.ini` for external additions, deletions, recycle-bin restores, and in-game F10 writes.
 
@@ -51,8 +52,8 @@ Upgrading from ModDeck v2 (Electron)? See [docs/MIGRATION_V2_TO_V3.md](docs/MIGR
 
 ### 2. Batch Archive Import & Upgrade Target Selection
 
-- **Full-Page Drag & Drop / File Picker**: Supports `.zip`, `.7z`, `.rar`, and unpacked folders simultaneously, including streaming decompression, multi-charset header auto-repair (UTF-8 / CP437 / GB18030 / Big5 / Shift-JIS / EUC-KR), and interactive password prompts for encrypted archives.
-- **Editable Target Names & Explicit Upgrade Targets**: In the import preview modal, rename destination folder names inline or hand-pick an existing mod (including disabled `DISABLED_*` folders) to back up and replace safely—preventing version suffixes or tags such as `efmittl` from leaving stale duplicates or overwriting the wrong mod.
+- **Full-Page Drag & Drop / Multi-Folder Picker**: Supports `.zip`, `.7z`, `.rar`, and unpacked folders dragged directly onto the window (as well as multi-folder selection in **Import Folder**), including streaming decompression, multi-charset header auto-repair (UTF-8 / CP437 / GB18030 / Big5 / Shift-JIS / EUC-KR), and interactive password prompts for encrypted archives.
+- **Same-Name Detection, Duplicate Guard & Explicit Upgrade Targets**: Matches incoming candidates against existing character folders (normalizing `DISABLED_` prefixes), flags in-batch duplicate destinations, preserves disabled state when overwriting `DISABLED_*` mods (with automatic overwrite backups), and lets you rename folders inline or hand-pick an overwrite target safely.
 - **Offline & Remote Character Matching**: Auto-assigns candidates using built-in + remote-synced character dictionaries across 5 built-in games plus custom games.
 
 ### 3. Single-Mod Variant Presets Engine
@@ -86,14 +87,15 @@ Upgrading from ModDeck v2 (Electron)? See [docs/MIGRATION_V2_TO_V3.md](docs/MIGR
 ### 6. Preset / Scheme Sharing, Environment Rules & Config Migration
 
 - **Import/Export Sharing**: Share single-mod presets (`.moddeck-preset.json`) or full roster schemes (`.moddeck-scheme.json`) with automated local matching and missing variant reconstruction (`ImportSchemeModal`).
-- **Static INI Diagnostics, Loader Rules & Conflict Audit**: Scans `[Key*]`/`[CommandList]` persist declarations, per-character Shader/Texture Hash overlaps, duplicate FX preloads (`RabbitFX`, `CrossIBClassifier.ini`, `KatFXMatcap`), `[ShaderRegex]`, `[ShaderOverride]` risk levels, and cross-mod Hash collisions with one-click disable, `ShaderCache` cleanup, and `.txt` export; plus direct **Settings -> Environment** toggles for `d3dx.ini` (`exclude_recursive = DISABLED*` and `cache_shaders = 1 / 0`).
-- **Storage Manager & Full Bundle Migration (`.moddeck-bundle`)**: Tracks storage usage, restores/prunes mod overwrite backups (including `DISABLED_*` backups), and exports/imports complete backups of settings, custom games, covers, presets, and schemes.
+- **Deep Conflict Audit, Direct `.ini` Opening & Pre-Launch Guard**: Audits per-character Hash overlaps, duplicate/mutually-exclusive FX plugins (`RabbitFX`, `CrossIBClassifier.ini`, `KatFXMatcap`), `[ShaderRegex]`, `[ShaderOverride]` risk levels, tiered `[Key*]` collisions, consolidated cross-mod `IniParams` (`x100..x255`) & `[Present]` guards, small-index `handling = skip` & EFMI advisories, and oversized `.dds` (`> 32 MiB`) textures—offering filter-aware `.txt` export, path-sanitized Markdown diagnostic summary copy, direct `.ini` quick-open buttons, `ShaderCache` cleanup, and a pre-launch warning dialog for active render/plugin conflicts.
+- **Per-Game `d3dx.ini` Auto-Detection & Environment Controls**: Automatically detects `reload_config` per game, lets you toggle `exclude_recursive = DISABLED*` and `cache_shaders = 1 / 0`, manage `settings_auto_save_interval` per game (with one-click **Sync all games**), and click the `Root:` pill in **Settings -> Environment** to open the loader root directory.
+- **Storage Manager & Full Bundle Migration (`.moddeck-bundle`)**: Tracks storage usage, restores/prunes mod overwrite backups (including quick shortcuts to the backup folder and individual snapshots), and exports/imports complete backups of settings, custom games, covers, presets, and schemes.
 
 ### 7. Localization, Custom Games & Offline-First Updater
 
-- **Built-in Bilingual UI (`zh-CN` / `en-US`)**: Instant language switching (`Auto`, `zh-CN`, `en-US`) backed by 980 aligned dictionary keys (`scripts/i18n.mjs`), canonical English character names, and drop-in `.json` packs shipped under `languages/` beside `ModDeck.exe` in both portable and NSIS installer builds (with user overrides in `%APPDATA%\ModDeck\languages\`).
+- **Built-in Bilingual UI (`zh-CN` / `en-US`)**: Instant language switching (`Auto`, `zh-CN`, `en-US`) backed by 1,044 aligned dictionary keys (`scripts/i18n.mjs`), canonical English character names, and drop-in `.json` packs shipped under `languages/` beside `ModDeck.exe` in both portable and NSIS installer builds (with user overrides in `%APPDATA%\ModDeck\languages\`).
 - **Custom Games & Sidebar Controls**: Add, edit, or hide custom 3DMigoto/XXMI games with per-locale names and optional "Configured Games Only" filtering.
-- **Offline-First Update Check & Upgrade (`Settings -> About`)**: Background checks are **disabled by default**. When triggered manually or opted into at startup, ModDeck checks GitHub Releases / Atom / CDN fallbacks with optional download mirrors (`Direct`, `ghfast.top`, `gh-proxy.org`, `Custom`), shows a non-blocking bottom-right toast with per-version skip, and supports both the interactive NSIS setup wizard and portable self-replacement with formatted Markdown release notes.
+- **Offline-First Update Check, Pre-Release Toggle & One-Click Reinstall (`Settings -> About`)**: Background checks are **disabled by default**. When triggered manually or opted into at startup, ModDeck checks GitHub Releases / Atom (with sanitized HTML-to-Markdown release notes extraction on fallback) / CDN with optional download mirrors (`Direct`, `ghfast.top`, `gh-proxy.org`, `Custom`), shows a non-blocking bottom-right toast with per-version skip, lets you opt into **Receive pre-release updates** (controlling both update checks and **Reinstall Latest / Stable**), and supports both the interactive NSIS setup wizard and portable self-replacement.
 
 ---
 
