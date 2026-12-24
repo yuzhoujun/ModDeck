@@ -4,6 +4,7 @@ import type {
   D3dxSyncStatus,
   GameId,
   ModDetails,
+  ModEngine,
   ModStaticAnalysis,
   ModVariantPreset
 } from '../../../shared/types'
@@ -27,6 +28,7 @@ const IMAGE_FILE_PATTERN = /\.(png|jpe?g|webp|gif|avif)$/i
 
 export function ModDetailsPanel({
   gameId,
+  engine = 'xxmi',
   details,
   loading,
   error,
@@ -40,6 +42,7 @@ export function ModDetailsPanel({
   onRefreshDetails
 }: {
   gameId: GameId
+  engine?: ModEngine
   details: ModDetails | null
   loading: boolean
   error: string | null
@@ -67,6 +70,7 @@ export function ModDetailsPanel({
   const [confirmPreset, setConfirmPreset] = useState<ModVariantPreset | null>(null)
   const [inspectingPreset, setInspectingPreset] = useState<ModVariantPreset | null>(null)
 
+  const isUePak = engine === 'ue-pak' || details?.modKind === 'ue-pak'
   const modKey = details ? `${gameId}:${details.characterFolder}:${details.name}` : ''
 
   // 判定当前 Mod 磁盘上处于激活状态的 ini
@@ -141,6 +145,14 @@ export function ModDetailsPanel({
       setNewPresetName('')
       return
     }
+    if (isUePak) {
+      setPresets([])
+      setPresetsLoading(false)
+      setStaticAnalysis(null)
+      setDiagModalOpen(false)
+      setShowSavePreset(false)
+      return
+    }
     let cancelled = false
     setPresetsLoading(true)
     window.moddeck
@@ -187,7 +199,7 @@ export function ModDetailsPanel({
       cancelled = true
       unsubscribe()
     }
-  }, [gameId, details?.characterFolder, details?.folderName, details?.name])
+  }, [gameId, isUePak, details?.characterFolder, details?.folderName, details?.name])
 
   useEffect(() => {
     if (!showSavePreset) return
@@ -520,6 +532,9 @@ export function ModDetailsPanel({
             <span className={`chip ${details.enabled ? 'ok' : ''}`}>
               {details.enabled ? t('mod.enabled') : t('mod.disabled')}
             </span>
+            {isUePak ? (
+              <span className="chip">{t('engine.restartRequired')}</span>
+            ) : null}
           </div>
 
           <div className="detail-stats">
@@ -536,11 +551,80 @@ export function ModDetailsPanel({
               <strong>{formatDate(details.updatedAt)}</strong>
             </div>
             <div>
-              <span>{t('mod.ini')}</span>
-              <strong>{details.iniFiles.length}</strong>
+              <span>{isUePak ? t('mod.pakBadge') : t('mod.ini')}</span>
+              <strong>{isUePak ? (details.pakFiles?.length ?? 0) : details.iniFiles.length}</strong>
             </div>
           </div>
 
+          {isUePak ? (
+            <>
+              {details.modMeta ? (
+                <div className="detail-section">
+                  <div className="detail-section-title">{t('mod.modMetaTitle')}</div>
+                  <div className="stack" style={{ gap: '6px', fontSize: '12.5px' }}>
+                    {details.modMeta.author ? (
+                      <div className="row" style={{ justifyContent: 'space-between', gap: '8px' }}>
+                        <span className="muted">{t('mod.metaAuthor')}</span>
+                        <span>{details.modMeta.author}</span>
+                      </div>
+                    ) : null}
+                    {details.modMeta.version ? (
+                      <div className="row" style={{ justifyContent: 'space-between', gap: '8px' }}>
+                        <span className="muted">{t('mod.metaVersion')}</span>
+                        <code>{details.modMeta.version}</code>
+                      </div>
+                    ) : null}
+                    {details.modMeta.supportLink ? (
+                      <div className="row" style={{ justifyContent: 'space-between', gap: '8px' }}>
+                        <span className="muted">{t('mod.metaSupportLink')}</span>
+                        <a
+                          href={details.modMeta.supportLink}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="link"
+                          style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '180px' }}
+                        >
+                          {details.modMeta.supportLink}
+                        </a>
+                      </div>
+                    ) : null}
+                  </div>
+                </div>
+              ) : null}
+
+              <div className="detail-section">
+                <div className="detail-section-title">{t('mod.pakFiles')}</div>
+                {details.pakMissingCompanions ? (
+                  <div className="d3dx-sync-hint warn" style={{ marginBottom: '8px' }}>
+                    {t('mod.pakMissingCompanionsWarn')}
+                  </div>
+                ) : null}
+                {(details.pakFiles?.length ?? 0) === 0 ? (
+                  <div className="muted small">{t('mod.noPakFiles')}</div>
+                ) : (
+                  <div className="detail-ini">
+                    {details.pakFiles!.slice(0, 40).map((file) => (
+                      <code key={file}>{file}</code>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {(details.docFiles?.length ?? 0) > 0 ? (
+                <div className="detail-section">
+                  <div className="detail-section-title">{t('mod.docsTitle')}</div>
+                  <div className="detail-ini">
+                    {details.docFiles!.slice(0, 20).map((file) => (
+                      <code key={file}>{file}</code>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+            </>
+          ) : null}
+
+          {!isUePak ? (
+          <>
           {/* 2.2.1 Level 1: 单 Mod 专属预设与变体管理 */}
           <div
             className="detail-section"
@@ -849,6 +933,9 @@ export function ModDetailsPanel({
                 </div>
               ) : null}
             </div>
+          ) : null}
+
+          </>
           ) : null}
 
           <div className="detail-actions">

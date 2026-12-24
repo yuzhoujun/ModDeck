@@ -2922,6 +2922,11 @@ mod tests {
             reload_config_key: Some("no_modifiers VK_F10".to_string()),
             reload_config_display: Some("F10".to_string()),
             loader_version: Some("0.2.3".to_string()),
+            engine: None,
+            aurora_exe: None,
+            everlight_ready: None,
+            aurora_addons: Vec::new(),
+            conflicting_win64_files: Vec::new(),
         };
 
         let report = audit_game_mods_conflicts(

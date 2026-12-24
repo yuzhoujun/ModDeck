@@ -77,7 +77,14 @@ export function ModRow({
       <div className="mod-main">
         <div className="mod-name" title={mod.folderName}>
           <ScrollTitle text={mod.name} className="mod-name-text" title={mod.folderName} />
-          {!mod.hasIni ? <span className="tag warn">{t('character.noIniTag')}</span> : null}
+          {mod.modKind !== 'ue-pak' && !mod.hasIni ? (
+            <span className="tag warn">{t('character.noIniTag')}</span>
+          ) : null}
+          {mod.modKind === 'ue-pak' && mod.pakMissingCompanions ? (
+            <span className="tag warn" title={t('character.missingCompanionsTip')}>
+              {t('character.missingCompanionsTag')}
+            </span>
+          ) : null}
           {hasHashConflict ? <span className="tag warn">{t('character.hashConflictTag')}</span> : null}
         </div>
         <div className="mod-sub">

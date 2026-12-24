@@ -1,5 +1,5 @@
 import { useState, useMemo } from 'react'
-import type { GameDef, GameSettings, GameSnapshot } from '../../../shared/types'
+import type { GameDef, GameSettings, GameSnapshot, ModEngine } from '../../../shared/types'
 import { Icon } from './Icon'
 import { Modal } from './Modal'
 import { useI18n } from '../i18n'
@@ -15,7 +15,7 @@ const PRESET_ACCENTS = [
   '#facc15'  // Yellow
 ]
 
-const COMMON_LOADERS = ['3DMigoto', 'XXMI', 'GIMI', 'WWMI', 'SRMI', 'ZZMI', 'EFMI', 'Custom']
+const COMMON_LOADERS = ['3DMigoto', 'XXMI', 'GIMI', 'WWMI', 'SRMI', 'ZZMI', 'EFMI', 'HIMI', 'Aurora', 'UE Pak', 'Custom']
 
 const PREDEFINED_LANGUAGES: Array<{ code: string; label: string }> = [
   { code: 'zh-CN', label: '简体中文 (zh-CN)' },
@@ -135,9 +135,11 @@ export function AddCustomGameModal({
 
   const [id, setId] = useState(initialGame?.id ?? '')
   const [idTouched, setIdTouched] = useState(isEditing)
+  const [engine, setEngine] = useState<ModEngine>(initialGame?.defaultEngine === 'ue-pak' ? 'ue-pak' : 'xxmi')
   const [loader, setLoader] = useState(initialGame?.loader ?? '3DMigoto')
   const [accent, setAccent] = useState(initialGame?.accent ?? '#10b981')
   const [modsPath, setModsPath] = useState(initialSettings?.modsPath ?? '')
+  const [loaderPath, setLoaderPath] = useState(initialSettings?.loaderPath ?? '')
   const [gamePath, setGamePath] = useState(initialSettings?.gamePath ?? '')
   const [launchArgs, setLaunchArgs] = useState(initialSettings?.launchArgs ?? '')
 
@@ -178,6 +180,15 @@ export function AddCustomGameModal({
     try {
       const path = await window.moddeck.pickModsFolder()
       if (path) setModsPath(path)
+    } catch {
+      // Ignored
+    }
+  }
+
+  async function handlePickLoader() {
+    try {
+      const path = await window.moddeck.pickLoader()
+      if (path) setLoaderPath(path)
     } catch {
       // Ignored
     }
@@ -266,7 +277,9 @@ export function AddCustomGameModal({
         nameEn: enName,
         shortName: zhShortName,
         shortNameEn: enShortName,
-        loader: loader.trim() || '3DMigoto',
+        loader: loader.trim() || (engine === 'ue-pak' ? 'UE Paks' : '3DMigoto'),
+        defaultEngine: engine,
+        supportedEngines: ['xxmi', 'ue-pak'],
         accent,
         isCustom: true,
         locales: Object.keys(localesMap).length > 0 ? localesMap : undefined
@@ -274,8 +287,10 @@ export function AddCustomGameModal({
 
       const gameSettings: GameSettings = {
         modsPath: modsPath.trim(),
+        loaderPath: loaderPath.trim() || undefined,
         gamePath: gamePath.trim() || undefined,
-        launchArgs: launchArgs.trim() || undefined
+        launchArgs: launchArgs.trim() || undefined,
+        engine
       }
 
       const res = await window.moddeck.saveCustomGame(gameDef, gameSettings)
@@ -484,7 +499,27 @@ export function AddCustomGameModal({
               title={isEditing ? t('customGame.idLockedTip') : undefined}
             />
           </label>
-          <label className="field" style={{ width: '150px' }}>
+          <label className="field" style={{ width: '170px' }}>
+            <span>{t('customGame.engineLabel')}</span>
+            <select
+              className="select"
+              value={engine}
+              disabled={saving}
+              onChange={(e) => {
+                const next = e.target.value === 'ue-pak' ? 'ue-pak' : 'xxmi'
+                setEngine(next)
+                if (next === 'ue-pak' && (loader === '3DMigoto' || loader === 'XXMI')) {
+                  setLoader('UE Paks')
+                } else if (next === 'xxmi' && (loader === 'UE Paks' || loader === 'UE Pak' || loader === 'Aurora')) {
+                  setLoader('3DMigoto')
+                }
+              }}
+            >
+              <option value="xxmi">{t('engine.xxmi')}</option>
+              <option value="ue-pak">{t('engine.uePak')}</option>
+            </select>
+          </label>
+          <label className="field" style={{ width: '140px' }}>
             <span>{t('customGame.loaderLabel')}</span>
             <input
               className="input"
@@ -567,6 +602,28 @@ export function AddCustomGameModal({
           <span className="muted" style={{ fontSize: '11px', marginTop: '4px' }}>
             {t('customGame.modsPathHint')}
           </span>
+        </label>
+
+        <label className="field">
+          <span>{t('customGame.loaderPathLabel')}</span>
+          <div className="field-row">
+            <input
+              className="input"
+              value={loaderPath}
+              placeholder={t('customGame.loaderPathPlaceholder')}
+              onChange={(e) => setLoaderPath(e.target.value)}
+              disabled={saving}
+            />
+            <button
+              type="button"
+              className="icon-btn"
+              title={t('engine.pickLoaderTooltip')}
+              onClick={() => void handlePickLoader()}
+              disabled={saving}
+            >
+              <Icon name="folder" size={17} />
+            </button>
+          </div>
         </label>
 
         <label className="field">

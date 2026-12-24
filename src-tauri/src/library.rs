@@ -106,11 +106,19 @@ pub fn is_allowed_asset_path(base_dir: &Path, settings: &Settings, candidate: &P
                 return true;
             }
         }
+        for prof in gs.engine_profiles.values() {
+            if !prof.mods_path.is_empty() {
+                let mp = Path::new(&prof.mods_path);
+                if mp.is_dir() && is_inside(mp, candidate) {
+                    return true;
+                }
+            }
+        }
     }
     false
 }
 
-fn is_legacy_container(name: &str) -> bool {
+pub(crate) fn is_legacy_container(name: &str) -> bool {
     matches!(name.to_ascii_lowercase().as_str(), "character" | "characters")
 }
 
@@ -262,7 +270,7 @@ pub fn resolve_mod_target_dir(
     }
 }
 
-fn find_character_cover_file(dir: &Path) -> Option<PathBuf> {
+pub(crate) fn find_character_cover_file(dir: &Path) -> Option<PathBuf> {
     let entries = fs::read_dir(dir).ok()?;
     let mut files: HashMap<String, String> = HashMap::new();
     for entry in entries.flatten() {
@@ -339,7 +347,7 @@ fn list_supported_images(dir: &Path) -> Vec<String> {
     names
 }
 
-fn find_mod_preview(dir: &Path) -> Option<PathBuf> {
+pub(crate) fn find_mod_preview(dir: &Path) -> Option<PathBuf> {
     let root_images = list_supported_images(dir);
     for exact in [
         ".preview.png",
@@ -381,7 +389,7 @@ fn find_mod_preview(dir: &Path) -> Option<PathBuf> {
     None
 }
 
-fn mtime_ms(path: &Path) -> f64 {
+pub(crate) fn mtime_ms(path: &Path) -> f64 {
     fs::metadata(path)
         .and_then(|m| m.modified())
         .ok()
@@ -405,6 +413,17 @@ pub fn build_snapshot(
     metadata: &MetadataStore,
     settings: &Settings,
 ) -> GameSnapshot {
+    if crate::games::effective_game_engine(game, Some(game_settings))
+        == crate::models::ENGINE_UE_PAK
+    {
+        return crate::ue_pak::build_ue_pak_snapshot(
+            base_dir,
+            game,
+            game_settings,
+            metadata,
+            settings,
+        );
+    }
     let mods_path = Path::new(&game_settings.mods_path);
     let exists = !game_settings.mods_path.is_empty() && mods_path.is_dir();
     let roster_cache = crate::roster::load_roster_cache(base_dir);
@@ -541,6 +560,7 @@ pub fn build_snapshot(
                 order,
                 kind,
                 select_mode,
+                is_virtual: None,
             });
         }
     }
@@ -619,6 +639,11 @@ pub fn list_mods(
                 preview_url,
                 updated_at,
                 file_count: None,
+                mod_kind: Some(crate::models::ENGINE_XXMI.to_string()),
+                pak_files: None,
+                pak_missing_companions: None,
+                mod_meta: None,
+                requires_restart: None,
             });
         }
     }
@@ -884,6 +909,12 @@ pub fn get_mod_details(
         ini_files,
         hotkeys,
         preview_url,
+        mod_kind: Some(crate::models::ENGINE_XXMI.to_string()),
+        pak_files: None,
+        pak_missing_companions: None,
+        mod_meta: None,
+        doc_files: None,
+        requires_restart: None,
     })
 }
 
@@ -1315,23 +1346,16 @@ fn decode_image_data_url(data_url: &str) -> Result<(&'static str, Vec<u8>), Stri
     Ok((ext, bytes))
 }
 
-/// Saves a chosen image file or base64 data URL to `<modPath>/preview<ext>` after clearing older `preview.*` files.
-pub fn set_mod_preview_file(
-    mods_path: &Path,
-    character_folder: &str,
-    mod_folder: &str,
+/// Saves a chosen image file or base64 data URL to `<modDir>/preview<ext>` after clearing older `preview.*` files.
+pub fn set_mod_preview_file_at_dir(
+    mod_dir: &Path,
     source_image_or_data: &str,
 ) -> Result<(), String> {
     let trimmed_source = source_image_or_data.trim();
     if trimmed_source.is_empty() {
         return Err("Selected preview file is invalid or unsupported".to_string());
     }
-    if !is_safe_segment(mod_folder) {
-        return Err("Invalid mod folder".to_string());
-    }
-    let char_dir = resolve_character_dir(mods_path, character_folder)?;
-    let mod_dir = char_dir.join(mod_folder);
-    if !is_inside(&char_dir, &mod_dir) || !mod_dir.is_dir() {
+    if !mod_dir.is_dir() {
         return Err("Mod folder does not exist".to_string());
     }
 
@@ -1367,6 +1391,24 @@ pub fn set_mod_preview_file(
         fs::copy(source_path, &dest).map_err(|e| format!("Failed to copy preview image: {e}"))?;
     }
     Ok(())
+}
+
+/// Saves a chosen image file or base64 data URL to `<modPath>/preview<ext>` after clearing older `preview.*` files.
+pub fn set_mod_preview_file(
+    mods_path: &Path,
+    character_folder: &str,
+    mod_folder: &str,
+    source_image_or_data: &str,
+) -> Result<(), String> {
+    if !is_safe_segment(mod_folder) {
+        return Err("Invalid mod folder".to_string());
+    }
+    let char_dir = resolve_character_dir(mods_path, character_folder)?;
+    let mod_dir = char_dir.join(mod_folder);
+    if !is_inside(&char_dir, &mod_dir) || !mod_dir.is_dir() {
+        return Err("Mod folder does not exist".to_string());
+    }
+    set_mod_preview_file_at_dir(&mod_dir, source_image_or_data)
 }
 
 /// Creates missing category directories on disk after a remote roster sync.

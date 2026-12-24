@@ -1,4 +1,53 @@
-use crate::models::{GameDef, Settings};
+use crate::models::{GameDef, GameSettings, Settings, ENGINE_UE_PAK, ENGINE_XXMI};
+
+pub fn normalize_engine(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "ue-pak" | "ue_pak" | "uepak" | "pak" | "aurora" => ENGINE_UE_PAK,
+        _ => ENGINE_XXMI,
+    }
+}
+
+pub fn effective_game_engine(game: &GameDef, gs: Option<&GameSettings>) -> &'static str {
+    if let Some(requested) = gs.and_then(|s| s.engine.as_deref()) {
+        let normalized = normalize_engine(requested);
+        if game.supported_engines.is_empty()
+            || game
+                .supported_engines
+                .iter()
+                .any(|e| normalize_engine(e) == normalized)
+        {
+            return normalized;
+        }
+    }
+    normalize_engine(&game.default_engine)
+}
+
+#[allow(dead_code)]
+pub fn effective_game_loader_label(game: &GameDef, engine: &str) -> String {
+    if normalize_engine(engine) == ENGINE_UE_PAK {
+        if game.aurora_game_key.is_some() {
+            return "Aurora".to_string();
+        }
+        let upper = game.loader.trim().to_ascii_uppercase();
+        if matches!(
+            upper.as_str(),
+            "XXMI" | "3DMIGOTO" | "WWMI" | "SRMI" | "ZZMI" | "EFMI" | "GIMI" | "HIMI" | "UE PAK"
+        ) {
+            return "UE Paks".to_string();
+        }
+        return game.loader.clone();
+    }
+    if game.loader.trim().eq_ignore_ascii_case("aurora")
+        || game.loader.trim().eq_ignore_ascii_case("ue paks")
+        || game.loader.trim().eq_ignore_ascii_case("ue pak")
+    {
+        return match game.id.as_str() {
+            "wuthering-waves" => "WWMI".to_string(),
+            _ => "3DMigoto".to_string(),
+        };
+    }
+    game.loader.clone()
+}
 
 pub fn builtin_games() -> Vec<GameDef> {
     vec![
@@ -9,6 +58,10 @@ pub fn builtin_games() -> Vec<GameDef> {
             short_name: "鸣潮".into(),
             short_name_en: Some("WuWa".into()),
             loader: "WWMI".into(),
+            default_engine: ENGINE_XXMI.into(),
+            supported_engines: vec![ENGINE_XXMI.into(), ENGINE_UE_PAK.into()],
+            aurora_game_key: None,
+            default_mods_subpath: None,
             exe_hint: Some("Wuthering Waves.exe".into()),
             accent: Some("#5eead4".into()),
             is_custom: None,
@@ -21,6 +74,10 @@ pub fn builtin_games() -> Vec<GameDef> {
             short_name: "星穹铁道".into(),
             short_name_en: Some("Star Rail".into()),
             loader: "SRMI".into(),
+            default_engine: ENGINE_XXMI.into(),
+            supported_engines: vec![ENGINE_XXMI.into()],
+            aurora_game_key: None,
+            default_mods_subpath: None,
             exe_hint: Some("StarRail.exe".into()),
             accent: Some("#a78bfa".into()),
             is_custom: None,
@@ -33,6 +90,10 @@ pub fn builtin_games() -> Vec<GameDef> {
             short_name: "绝区零".into(),
             short_name_en: Some("ZZZ".into()),
             loader: "ZZMI".into(),
+            default_engine: ENGINE_XXMI.into(),
+            supported_engines: vec![ENGINE_XXMI.into()],
+            aurora_game_key: None,
+            default_mods_subpath: None,
             exe_hint: Some("ZenlessZoneZero.exe".into()),
             accent: Some("#facc15".into()),
             is_custom: None,
@@ -45,8 +106,60 @@ pub fn builtin_games() -> Vec<GameDef> {
             short_name: "终末地".into(),
             short_name_en: Some("Endfield".into()),
             loader: "EFMI".into(),
+            default_engine: ENGINE_XXMI.into(),
+            supported_engines: vec![ENGINE_XXMI.into()],
+            aurora_game_key: None,
+            default_mods_subpath: None,
             exe_hint: Some("Endfield.exe".into()),
             accent: Some("#fb923c".into()),
+            is_custom: None,
+            locales: None,
+        },
+        GameDef {
+            id: "genshin-impact".into(),
+            name: "原神".into(),
+            name_en: Some("Genshin Impact".into()),
+            short_name: "原神".into(),
+            short_name_en: Some("Genshin".into()),
+            loader: "GIMI".into(),
+            default_engine: ENGINE_XXMI.into(),
+            supported_engines: vec![ENGINE_XXMI.into()],
+            aurora_game_key: None,
+            default_mods_subpath: None,
+            exe_hint: Some("GenshinImpact.exe".into()),
+            accent: Some("#60a5fa".into()),
+            is_custom: None,
+            locales: None,
+        },
+        GameDef {
+            id: "honkai-impact-3".into(),
+            name: "崩坏3".into(),
+            name_en: Some("Honkai Impact 3rd".into()),
+            short_name: "崩坏3".into(),
+            short_name_en: Some("HI3".into()),
+            loader: "HIMI".into(),
+            default_engine: ENGINE_XXMI.into(),
+            supported_engines: vec![ENGINE_XXMI.into()],
+            aurora_game_key: None,
+            default_mods_subpath: None,
+            exe_hint: Some("BH3.exe".into()),
+            accent: Some("#f472b6".into()),
+            is_custom: None,
+            locales: None,
+        },
+        GameDef {
+            id: "silver-palace".into(),
+            name: "白银之城".into(),
+            name_en: Some("Silver Palace".into()),
+            short_name: "白银之城".into(),
+            short_name_en: Some("Silver Palace".into()),
+            loader: "Aurora".into(),
+            default_engine: ENGINE_UE_PAK.into(),
+            supported_engines: vec![ENGINE_UE_PAK.into()],
+            aurora_game_key: Some("sp".into()),
+            default_mods_subpath: Some("SilverPalace\\Content\\Paks\\AuroraMods".into()),
+            exe_hint: Some("SilverPalaceClient-Win64-Shipping.exe".into()),
+            accent: Some("#cbd5e1".into()),
             is_custom: None,
             locales: None,
         },
@@ -56,7 +169,11 @@ pub fn builtin_games() -> Vec<GameDef> {
             name_en: Some("Neverness to Everness".into()),
             short_name: "异环".into(),
             short_name_en: Some("NTE".into()),
-            loader: "NEMI".into(),
+            loader: "Aurora".into(),
+            default_engine: ENGINE_UE_PAK.into(),
+            supported_engines: vec![ENGINE_UE_PAK.into()],
+            aurora_game_key: Some("nte".into()),
+            default_mods_subpath: Some("HT\\Content\\Paks\\AuroraMods".into()),
             exe_hint: Some("NTELauncher.exe".into()),
             accent: Some("#38bdf8".into()),
             is_custom: None,
@@ -164,12 +281,30 @@ pub fn sanitize_custom_game(
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
+    let default_engine = obj
+        .get("defaultEngine")
+        .and_then(|v| v.as_str())
+        .map(normalize_engine)
+        .unwrap_or(ENGINE_XXMI)
+        .to_string();
+
+    let mut supported_engines: Vec<String> = vec![ENGINE_XXMI.to_string(), ENGINE_UE_PAK.to_string()];
+    if !supported_engines.contains(&default_engine) {
+        supported_engines.insert(0, default_engine.clone());
+    }
+
     let loader = obj
         .get("loader")
         .and_then(|v| v.as_str())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "XXMI".to_string());
+        .unwrap_or_else(|| {
+            if default_engine == ENGINE_UE_PAK {
+                "UE Paks".to_string()
+            } else {
+                "3DMigoto".to_string()
+            }
+        });
 
     let exe_hint = obj
         .get("exeHint")
@@ -184,6 +319,18 @@ pub fn sanitize_custom_game(
         .filter(|s| !s.is_empty())
         .or_else(|| Some("#5ce1e6".to_string()));
 
+    let aurora_game_key = obj
+        .get("auroraGameKey")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
+    let default_mods_subpath = obj
+        .get("defaultModsSubpath")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+
     let locales = obj
         .get("locales")
         .cloned()
@@ -196,6 +343,10 @@ pub fn sanitize_custom_game(
         short_name,
         short_name_en,
         loader,
+        default_engine,
+        supported_engines,
+        aurora_game_key,
+        default_mods_subpath,
         exe_hint,
         accent,
         is_custom: Some(true),

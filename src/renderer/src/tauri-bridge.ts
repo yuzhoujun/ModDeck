@@ -227,6 +227,7 @@ export function ensureTauriBridge(): void {
     openExternalUrl: (url) => invoke<SimpleResult>('open_external_url', { url }),
     pickModsFolder: () => invoke<string | null>('pick_mods_folder'),
     pickXxmiRoot: () => invoke<AutoDetectPathsResult>('pick_xxmi_root'),
+    pickAuroraRoot: () => invoke<AutoDetectPathsResult>('pick_aurora_root'),
     autoDetectPaths: () => invoke<AutoDetectPathsResult>('auto_detect_paths'),
     pickGameExe: () => invoke<string | null>('pick_game_exe'),
     pickLoader: () => invoke<string | null>('pick_loader'),
@@ -256,11 +257,13 @@ export function ensureTauriBridge(): void {
     clearCharacterCover: (gameId, characterFolder) =>
       invoke<GameSnapshot | null>('clear_character_cover', { gameId, characterFolder }),
     setModsEnabled: async (gameId, characterFolder, folders, enable) => {
+      let requiresRestart = false
       for (const folder of folders) {
         const res = await api.toggleMod(gameId, characterFolder, folder, enable, false)
         if (!res.ok) return res
+        if (res.requiresRestart) requiresRestart = true
       }
-      return { ok: true }
+      return { ok: true, requiresRestart: requiresRestart || undefined }
     },
     setOverlayPinned: (pinned) => invoke('set_overlay_pinned', { pinned }),
     showOverlayDetail: (request) => invoke<ToggleResult>('show_overlay_detail', { request }),
@@ -376,7 +379,7 @@ export function ensureTauriBridge(): void {
       await invoke('toggle_overlay')
     },
     checkEnvironment: (gameId) => invoke<EnvironmentCheck[]>('check_environment', { gameId: gameId ?? null }),
-    openEnvironmentFolder: (gameId) => invoke<ToggleResult>('open_environment_folder', { gameId }),
+    openEnvironmentFolder: (gameId, engine) => invoke<ToggleResult>('open_environment_folder', { gameId, engine }),
     clearShaderCache: (gameId) => invoke<ClearShaderCacheResult>('clear_shader_cache', { gameId }),
     setCacheShaders: (gameId, enabled) => invoke<ToggleResult>('set_cache_shaders', { gameId, enabled }),
     setExcludeDisabledRule: (gameId, enabled) =>

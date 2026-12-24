@@ -13,6 +13,42 @@ pub struct GameLocaleLabel {
     pub short_name: Option<String>,
 }
 
+pub const ENGINE_XXMI: &str = "xxmi";
+pub const ENGINE_UE_PAK: &str = "ue-pak";
+pub const VIRTUAL_UNCATEGORIZED_FOLDER: &str = "_uncategorized";
+
+fn default_engine_xxmi() -> String {
+    ENGINE_XXMI.to_string()
+}
+
+fn default_supported_engines_xxmi() -> Vec<String> {
+    vec![ENGINE_XXMI.to_string()]
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EnginePathConfig {
+    #[serde(default)]
+    pub mods_path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub game_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub loader_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub launch_args: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuroraModMeta {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub author: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub support_link: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GameDef {
@@ -24,6 +60,14 @@ pub struct GameDef {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub short_name_en: Option<String>,
     pub loader: String,
+    #[serde(default = "default_engine_xxmi")]
+    pub default_engine: String,
+    #[serde(default = "default_supported_engines_xxmi")]
+    pub supported_engines: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aurora_game_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_mods_subpath: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub exe_hint: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -45,6 +89,10 @@ pub struct GameSettings {
     pub loader_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub launch_args: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub engine_profiles: HashMap<String, EnginePathConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -176,6 +224,8 @@ pub struct Settings {
     #[serde(default)]
     pub xxmi_root: Option<String>,
     #[serde(default)]
+    pub aurora_root: Option<String>,
+    #[serde(default)]
     pub games: HashMap<String, GameSettings>,
     #[serde(default)]
     pub custom_games: Vec<GameDef>,
@@ -249,6 +299,8 @@ pub struct CharacterInfo {
     pub kind: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub select_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub is_virtual: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -263,6 +315,16 @@ pub struct ModInfo {
     pub updated_at: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub file_count: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mod_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pak_files: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pak_missing_companions: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mod_meta: Option<AuroraModMeta>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requires_restart: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -294,6 +356,18 @@ pub struct ModDetails {
     pub ini_files: Vec<String>,
     pub hotkeys: Vec<ModHotkey>,
     pub preview_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mod_kind: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pak_files: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pak_missing_companions: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mod_meta: Option<AuroraModMeta>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub doc_files: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requires_restart: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -338,6 +412,8 @@ pub struct ToggleResult {
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reloaded: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requires_restart: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
@@ -411,7 +487,7 @@ fn default_recent_count() -> usize {
     8
 }
 fn default_schema_version() -> u32 {
-    1
+    4
 }
 
 fn default_roster_schema_version() -> u32 {
@@ -549,11 +625,23 @@ pub struct AutoDetectPathsResult {
     pub ok: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub xxmi_root: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aurora_root: Option<String>,
     pub detected_games: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_loaders: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub settings: Option<Settings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuroraAddonStatus {
+    pub key: String,
+    pub label: String,
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -637,6 +725,16 @@ pub struct EnvironmentCheck {
     pub reload_config_display: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub loader_version: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub aurora_exe: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub everlight_ready: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aurora_addons: Vec<AuroraAddonStatus>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicting_win64_files: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -896,6 +994,7 @@ impl ToggleResult {
         Self {
             ok: true,
             reloaded: None,
+            requires_restart: None,
             error: None,
         }
     }
@@ -904,6 +1003,7 @@ impl ToggleResult {
         Self {
             ok: false,
             reloaded: None,
+            requires_restart: None,
             error: Some(msg.into()),
         }
     }
@@ -1059,7 +1159,7 @@ pub struct GameConflictAuditItem {
     pub locations: Vec<ConflictAuditModLocation>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConflictAuditSummary {
     pub high: usize,

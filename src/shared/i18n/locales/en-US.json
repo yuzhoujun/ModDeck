@@ -149,6 +149,8 @@
     "modeSingleDesc": "Enabling a mod automatically disables others in this category (exclusive protection)",
     "multiModTooltip": "Allows multiple mods enabled simultaneously in this category (saved per category)",
     "noIniTag": "No ini",
+    "missingCompanionsTag": "Missing ucas/utoc",
+    "missingCompanionsTip": "Small .pak anchor detected without matching .ucas / .utoc companion files in the same folder.",
     "openFolder": "Open Folder",
     "orderLabel": "Sort Order (Smaller ranks higher, optional)",
     "previewUpdated": "Mod preview updated",
@@ -287,7 +289,10 @@
     "unknownGame": "Unknown game",
     "unknownPathType": "Unknown path type",
     "unsupportedImageFormat": "Only .png, .jpg, .jpeg, .webp, .gif, and .avif images are supported",
-    "xxmiNotFound": "XXMI Launcher not configured or found. Please set XXMI Root Directory in Settings."
+    "xxmiNotFound": "XXMI Launcher not configured or found. Please set XXMI Root Directory in Settings.",
+    "ueNoticeTitle": "UE Environment Notice",
+    "ueEverlightMissing": "Everlight is not initialized yet. Launch the game once via Aurora.",
+    "ueWin64Conflict": "Potential conflicting manual files in Binaries\\Win64: {files}"
   },
   "cover": {
     "apply": "Apply Cover",
@@ -305,6 +310,8 @@
     "customBadge": "User-added custom generic game",
     "customColorTip": "Custom HEX Color",
     "customTag": "Custom",
+    "loaderPathLabel": "Loader Path (Optional)",
+    "loaderPathPlaceholder": "e.g. D:\\Loaders\\3DMigoto Loader.exe or Aurora.exe",
     "deleteGame": "Delete Game",
     "deleteSuccess": "Successfully deleted custom game",
     "deleting": "Deleting…",
@@ -335,7 +342,8 @@
     "removeLocalizationTooltip": "Remove this localization",
     "saveFailed": "Failed to save game configuration",
     "saveSuccess": "Successfully saved game \"{name}\"",
-    "saving": "Saving…"
+    "saving": "Saving…",
+    "engineLabel": "Mod Engine"
   },
   "dialog": {
     "canceled": "Operation cancelled",
@@ -498,7 +506,16 @@
     "size": "Size",
     "staticDiagTitle": "Variables & Static Diagnostics",
     "unsavedInGame": "Current In-Game (Unsaved)",
-    "updated": "Updated"
+    "updated": "Updated",
+    "pakFiles": "PAK / IoStore Files",
+    "noPakFiles": "No .pak files found",
+    "pakMissingCompanionsWarn": "Small IoStore .pak appears to be missing companion .ucas or .utoc files and may fail to load.",
+    "modMetaTitle": "Mod Metadata (mod.json)",
+    "metaAuthor": "Author",
+    "metaVersion": "Version",
+    "metaSupportLink": "Support / Homepage",
+    "docsTitle": "Documentation",
+    "pakBadge": "PAK"
   },
   "overlay": {
     "applyNowBtn": "● Apply Now ({count})",
@@ -820,7 +837,7 @@
       "cacheShadersDisabled": "Set cache_shaders = 0 in d3dx.ini (restart game or press F10 to apply)",
       "cacheShadersEnabled": "Set cache_shaders = 1 in d3dx.ini (restart game or press F10 to apply; EFMI updates with overwrite_ini may reset this)",
       "cacheShadersWarnTitle": "Toggles [Rendering] cache_shaders in d3dx.ini (persistent until overwritten by an EFMI loader update)",
-      "checkStartup": "Check MI rules on startup (Default ON)",
+      "checkStartup": "Check environment on startup",
       "checkStartupDesc": "Automatically checks whether d3dx.ini contains required loader rules (such as exclude_recursive = DISABLED*) at startup.",
       "checking": "Checking…",
       "clearShaderCache": "Clear ShaderCache",
@@ -863,7 +880,7 @@
       "syncAllGames": "Sync all games",
       "syncAllSingleGameTip": "Configure at least 2 games with d3dx.ini to sync auto-save interval across games",
       "syncAllSuccess": "Synced auto-save interval to {count} game(s)' d3dx.ini",
-      "title": "MI Environment Checks"
+      "title": "MI Runtime Environment"
     },
     "eyebrow": "PREFERENCES",
     "games": {
@@ -891,7 +908,19 @@
       "title": "Game & Directory Paths",
       "xxmiRootHint": "Auto-reads XXMI Launcher Config.json and launches with --nogui --xxmi",
       "xxmiRootLabel": "XXMI Root Directory (Global Unified Launch)",
-      "xxmiRootPlaceholder": "e.g. C:/Games/XXMI Launcher (directory containing XXMI Launcher Config.json)"
+      "xxmiRootPlaceholder": "e.g. C:/Games/XXMI Launcher (directory containing XXMI Launcher Config.json)",
+      "loadersGroupTitle": "Global Mod Loaders",
+      "auroraRootLabel": "Aurora Install Folder or Executable",
+      "auroraRootPlaceholder": "e.g. D:\\Game-D\\Aurora or Aurora.exe",
+      "missingXxmiTip": "Detected 3DMigoto/XXMI game files, but XXMI Launcher was not found:",
+      "missingAuroraTip": "Detected Silver Palace or NTE game files, but Aurora was not found:",
+      "autoDetectAllBtn": "Auto-Detect All",
+      "xxmiPathShortLabel": "XXMI Install Path",
+      "auroraPathShortLabel": "Aurora Install Path",
+      "getLoaderBtn": "Get",
+      "presetGamesTitle": "Built-in Games",
+      "customGamesTitle": "Other Games",
+      "noCustomGamesHint": "No custom games yet. Click \"Add Generic Game\" on the right to configure another 3DMigoto or UE Paks game."
     },
     "general": {
       "allowHotkeySend": "Allow clicking hotkeys to send to game",
@@ -1018,7 +1047,10 @@
       "rosterUpdated": "Character dictionary synced ({count} cloud records processed)",
       "rosterUpdatedWithFolders": "Character dictionary synced ({count} records processed, {created} missing character folders created)",
       "xxmiRootSaved": "XXMI root directory saved",
-      "xxmiSyncedWithGames": "XXMI root set and auto-synced paths for {count} game(s)"
+      "xxmiSyncedWithGames": "XXMI root set and auto-synced paths for {count} game(s)",
+      "auroraRootSaved": "Aurora path saved",
+      "auroraSyncedWithGames": "Synced Aurora and detected {count} game(s)",
+      "autoDetectSuccessLoaders": "Detected loader(s): {loaders}"
     },
     "storage": {
       "backupsDesc": "Copies created when overwriting existing mods during import. Restore any snapshot or prune old backups to free disk space.",
@@ -1070,11 +1102,38 @@
     "tabAbout": "About",
     "tabAdvanced": "Advanced",
     "tabEnvironment": "Environment",
-    "tabGames": "Paths",
+    "tabGames": "Games & Paths",
     "tabGeneral": "General",
-    "tabImport": "Import",
+    "tabImport": "Import & Scan",
     "tabStorage": "Storage & Backups",
-    "title": "Settings"
+    "title": "Settings",
+    "tabEngines": "Engines & Env",
+    "engines": {
+      "subtabXxmi": "3DMigoto / XXMI",
+      "subtabUePak": "UE Paks / Aurora",
+      "ueEnvTitle": "UE Runtime Environment",
+      "ueEnvDesc": "Read-only check for Aurora installation, Everlight runtime initialization, and key addons.",
+      "auroraInstalled": "Aurora detected",
+      "auroraNotDetected": "Aurora not detected",
+      "everlightReady": "Everlight initialized",
+      "everlightMissing": "Everlight not initialized (launch the game once via Aurora)",
+      "addonsLabel": "Aurora Addons",
+      "addonOn": "ON",
+      "addonOff": "OFF",
+      "addonCensorshipWarn": "Censorship Remover is currently OFF. Consider enabling it under Aurora Addons.",
+      "win64ConflictWarn": "Potential conflicting manual files found in Binaries\\Win64: {files}. Consider removing them when using Aurora.",
+      "ueBehaviorTitle": "UE Paks Behavior Notes",
+      "ueBehaviorBullet1": "Toggling uses Aurora-compatible .pak ↔ .pak.disabled suffix renaming while keeping .ucas / .utoc untouched.",
+      "ueBehaviorBullet2": "UE mounts Pak/IoStore archives at startup only — toggles and schemes require a game restart (no F10 reload).",
+      "ueBehaviorBullet3": "ModDeck never injects DLLs or bundles bypass binaries; loading is handled externally by Aurora.",
+      "noUeGames": "No UE Paks games available.",
+      "noXxmiGames": "No 3DMigoto / XXMI games available.",
+      "xxmiPolicyTitle": "3DMigoto Reload & Preset Strategy",
+      "xxmiPolicyDesc": "Applies only to 3DMigoto / XXMI games (F10 hot reload, write buffer delay, variable ignore rules).",
+      "openAuroraLink": "Get Aurora",
+      "openXxmiLink": "Get XXMI",
+      "statusReady": "Ready"
+    }
   },
   "sidebar": {
     "addCustomGame": "Add Generic Game",
@@ -1090,5 +1149,22 @@
     "open": "Open ModDeck",
     "overlay": "Quick Overlay",
     "quit": "Quit ModDeck"
+  },
+  "engine": {
+    "xxmi": "3DMigoto (XXMI)",
+    "uePak": "UE Paks",
+    "modeLabel": "Mod Engine",
+    "modeHint": "Each engine keeps its own paths independently when switching.",
+    "restartRequired": "Restart required",
+    "restartRequiredToast": "Mod state updated — restart the game to apply.",
+    "schemeRestartToast": "Scheme applied — restart the game to apply.",
+    "uePakEnvOk": "UE Pak / AuroraMods directory detected (Aurora/Everlight addon checks arrive in a later alpha)",
+    "uePakEnvMissing": "UE Pak Mods directory not configured (e.g. Content\\Paks\\AuroraMods)",
+    "loaderPathLabel": "Loader Executable (e.g. Aurora.exe)",
+    "loaderPathPlaceholder": "e.g. D:\\Game-D\\Aurora\\Aurora.exe",
+    "pickLoaderTooltip": "Select loader executable",
+    "ueModsPlaceholder": "e.g. ...\\Content\\Paks\\AuroraMods or ...\\~mods",
+    "xxmiShort": "3DMigoto",
+    "uePakShort": "UE Paks"
   }
 }

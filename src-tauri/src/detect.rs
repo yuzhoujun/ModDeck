@@ -1,11 +1,12 @@
 use crate::games::get_all_games;
 use crate::models::{
-    AutoDetectPathsResult, ClearShaderCacheResult, EnvironmentCheck, EnvironmentShaderCacheInfo,
-    EnvironmentShaderFixesInfo, GameDef, GameSettings, Settings,
+    AuroraAddonStatus, AutoDetectPathsResult, ClearShaderCacheResult, EnvironmentCheck,
+    EnvironmentShaderCacheInfo, EnvironmentShaderFixesInfo, GameDef, GameSettings, Settings,
+    ENGINE_UE_PAK, ENGINE_XXMI,
 };
 use regex::Regex;
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -155,8 +156,9 @@ pub fn query_registry_apps() -> Vec<RegistryAppEntry> {
 
     const SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
     const WOW_SUBKEY: &str = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall";
-    const KEYWORDS: [&str; 18] = [
+    const KEYWORDS: [&str; 28] = [
         "xxmi",
+        "aurora",
         "hypergryph",
         "gryphlink",
         "鹰角",
@@ -168,10 +170,19 @@ pub fn query_registry_apps() -> Vec<RegistryAppEntry> {
         "绝区零",
         "星穹",
         "star rail",
+        "genshin",
+        "原神",
+        "yuanshen",
+        "honkai impact",
+        "崩坏3",
+        "bh3",
         "wuthering",
         "鸣潮",
         "库洛",
         "kuro",
+        "silver palace",
+        "silverpalace",
+        "白银之城",
         "neverness",
         "异环",
     ];
@@ -234,12 +245,18 @@ pub fn find_xxmi_launcher_exe(xxmi_root: &Path) -> Option<PathBuf> {
 }
 
 fn importer_code_for_game(game: &GameDef) -> Option<String> {
+    if crate::games::normalize_engine(&game.default_engine) == crate::models::ENGINE_UE_PAK
+        && !game.supported_engines.iter().any(|e| e == crate::models::ENGINE_XXMI)
+    {
+        return None;
+    }
     match game.id.as_str() {
         "wuthering-waves" => Some("WWMI".to_string()),
         "honkai-star-rail" => Some("SRMI".to_string()),
         "zzz" => Some("ZZMI".to_string()),
         "endfield" => Some("EFMI".to_string()),
-        "neverness-to-everness" => Some("NTEMI".to_string()),
+        "genshin-impact" => Some("GIMI".to_string()),
+        "honkai-impact-3" => Some("HIMI".to_string()),
         _ => {
             let code = game
                 .loader
@@ -266,6 +283,16 @@ fn exe_candidates_for_game(game: &GameDef) -> Vec<String> {
         "honkai-star-rail" => out.push("StarRail.exe".to_string()),
         "zzz" => out.push("ZenlessZoneZero.exe".to_string()),
         "endfield" => out.push("Endfield.exe".to_string()),
+        "genshin-impact" => {
+            out.push("GenshinImpact.exe".to_string());
+            out.push("YuanShen.exe".to_string());
+        }
+        "honkai-impact-3" => out.push("BH3.exe".to_string()),
+        "silver-palace" => {
+            out.push("SilverPalaceClient-Win64-Shipping.exe".to_string());
+            out.push("SilverPalaceClient.exe".to_string());
+        }
+        "neverness-to-everness" => out.push("NTELauncher.exe".to_string()),
         _ => {}
     }
     if let Some(hint) = &game.exe_hint {
@@ -293,6 +320,8 @@ pub fn launcher_exe_candidates() -> Vec<String> {
         "Gryphlink.exe",
         "HYP.exe",
         "KRLauncher.exe",
+        "SilverPalaceLauncherCN.exe",
+        "SilverPalaceLauncherGlobal.exe",
     ]
     .into_iter()
     .map(|s| s.to_string())
@@ -462,21 +491,17 @@ fn find_mods_dir_for_importer(xxmi_root: &Path, code: &str) -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_dir())
 }
 
-fn registry_hints_for_game(apps: &[RegistryAppEntry], game: &GameDef) -> Vec<PathBuf> {
+fn collect_registry_dirs(apps: &[RegistryAppEntry], patterns: &[&str], game: Option<&GameDef>) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    let patterns: Vec<&str> = match game.id.as_str() {
-        "wuthering-waves" => vec!["wuthering", "鸣潮", "wwmi", "库洛", "kuro"],
-        "honkai-star-rail" => vec!["star rail", "星穹", "srmi", "米哈游", "mihoyo", "hoyoplay"],
-        "zzz" => vec!["zenless", "绝区零", "zzmi", "米哈游", "mihoyo", "hoyoplay"],
-        "endfield" => vec!["endfield", "终末地", "efmi", "鹰角", "hypergryph", "gryphlink"],
-        "neverness-to-everness" => vec!["neverness", "异环", "nte"],
-        _ => vec![],
-    };
     for app in apps {
         let lower = app.display_name.to_lowercase();
-        let matched = patterns.iter().any(|p| lower.contains(p))
-            || (!game.name.is_empty() && lower.contains(&game.name.to_lowercase()))
-            || (!game.short_name.is_empty() && lower.contains(&game.short_name.to_lowercase()));
+        let mut matched = patterns.iter().any(|p| lower.contains(p));
+        if !matched {
+            if let Some(g) = game {
+                matched = (!g.name.is_empty() && lower.contains(&g.name.to_lowercase()))
+                    || (!g.short_name.is_empty() && lower.contains(&g.short_name.to_lowercase()));
+            }
+        }
         if !matched {
             continue;
         }
@@ -492,14 +517,328 @@ fn registry_hints_for_game(apps: &[RegistryAppEntry], game: &GameDef) -> Vec<Pat
     dirs
 }
 
-/// Detects XXMI root, per-game `Mods` folders, launcher executables, and installed game binaries.
+fn game_specific_registry_hints(apps: &[RegistryAppEntry], game: &GameDef) -> Vec<PathBuf> {
+    let patterns: &[&str] = match game.id.as_str() {
+        "wuthering-waves" => &["wuthering", "鸣潮", "wwmi"],
+        "honkai-star-rail" => &["star rail", "星穹", "srmi"],
+        "zzz" => &["zenless", "绝区零", "zzmi"],
+        "endfield" => &["endfield", "终末地", "efmi"],
+        "genshin-impact" => &["genshin", "原神", "yuanshen", "gimi"],
+        "honkai-impact-3" => &["honkai impact", "崩坏3", "bh3", "himi"],
+        "silver-palace" => &["silver palace", "silverpalace", "白银之城"],
+        "neverness-to-everness" => &["neverness", "异环", "nte"],
+        _ => &[],
+    };
+    collect_registry_dirs(apps, patterns, Some(game))
+}
+
+fn shared_launcher_registry_hints(apps: &[RegistryAppEntry], game: &GameDef) -> Vec<PathBuf> {
+    let patterns: &[&str] = match game.id.as_str() {
+        "honkai-star-rail" | "zzz" | "genshin-impact" | "honkai-impact-3" => {
+            &["米哈游", "mihoyo", "hoyoplay"]
+        }
+        "wuthering-waves" => &["库洛", "kuro"],
+        "endfield" => &["鹰角", "hypergryph", "gryphlink"],
+        _ => &[],
+    };
+    if patterns.is_empty() {
+        return Vec::new();
+    }
+    collect_registry_dirs(apps, patterns, None)
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AuroraGameConfigInfo {
+    pub game_path: Option<String>,
+    pub addons: HashMap<String, bool>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AuroraConfigInfo {
+    pub app_location: Option<String>,
+    pub games: HashMap<String, AuroraGameConfigInfo>,
+}
+
+pub fn read_aurora_config_from_path(path: &Path) -> Option<AuroraConfigInfo> {
+    let bytes = fs::read(path).ok()?;
+    let val: Value = serde_json::from_slice(&bytes).ok()?;
+    let obj = val.as_object()?;
+
+    let app_location = obj
+        .get("app_location")
+        .and_then(|v| v.as_str())
+        .map(normalize_display_path)
+        .filter(|s| !s.is_empty());
+
+    let mut games = HashMap::new();
+    if let Some(games_obj) = obj.get("games").and_then(|v| v.as_object()) {
+        for (key, entry) in games_obj {
+            let Some(g_obj) = entry.as_object() else {
+                continue;
+            };
+            let game_path = g_obj
+                .get("game_path")
+                .and_then(|v| v.as_str())
+                .map(normalize_display_path)
+                .filter(|s| !s.is_empty());
+            let mut addons = HashMap::new();
+            for addon_key in ["csn_rem", "hud_control", "uid_rem", "optsc", "rshd", "interactive_map", "readable_dialogue"] {
+                if let Some(b) = g_obj.get(addon_key).and_then(|v| v.as_bool()) {
+                    addons.insert(addon_key.to_string(), b);
+                }
+            }
+            games.insert(
+                key.to_ascii_lowercase(),
+                AuroraGameConfigInfo { game_path, addons },
+            );
+        }
+    }
+
+    Some(AuroraConfigInfo {
+        app_location,
+        games,
+    })
+}
+
+pub fn read_aurora_config() -> Option<AuroraConfigInfo> {
+    let appdata = std::env::var("APPDATA").ok()?;
+    let cfg_path = PathBuf::from(appdata)
+        .join("Aurora")
+        .join("UserData")
+        .join("config.json");
+    read_aurora_config_from_path(&cfg_path)
+}
+
+pub fn resolve_aurora_exe(raw_or_root: &str) -> Option<PathBuf> {
+    let trimmed = normalize_display_path(raw_or_root);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let p = PathBuf::from(&trimmed);
+    if p.is_file() {
+        let is_exe = p
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(|n| n.eq_ignore_ascii_case("aurora.exe"))
+            .unwrap_or(false);
+        return if is_exe { Some(p) } else { None };
+    }
+    if p.is_dir() {
+        let direct = p.join("Aurora.exe");
+        if direct.is_file() {
+            return Some(direct);
+        }
+    }
+    None
+}
+
+fn aurora_root_from_exe(exe: &Path) -> String {
+    normalize_display_path(
+        &exe.parent()
+            .unwrap_or(exe)
+            .to_string_lossy(),
+    )
+}
+
+fn infer_aurora_mods_dir(game_dir: &Path, aurora_key: &str) -> Option<PathBuf> {
+    let candidates: Vec<PathBuf> = match aurora_key {
+        "sp" => vec![
+            game_dir.join("SilverPalace").join("Content").join("Paks").join("AuroraMods"),
+            game_dir.join("SilverPalace").join("Content").join("Paks").join("~mods"),
+            game_dir.join("SilverPalace").join("Content").join("Paks"),
+        ],
+        "nte" => vec![
+            game_dir.join("HT").join("Content").join("Paks").join("AuroraMods"),
+            game_dir.join("HT").join("Content").join("Paks").join("~mods"),
+            game_dir.join("HT").join("Content").join("Paks"),
+        ],
+        _ => vec![],
+    };
+    candidates.into_iter().find(|p| p.is_dir())
+}
+
+fn infer_win64_dir_for_ue(mods_path: &Path, game_path: Option<&str>, aurora_key: Option<&str>) -> Option<PathBuf> {
+    // Typical layout: <GameRoot>/<Project>/Content/Paks/AuroraMods
+    if let Some(paks_dir) = mods_path.parent() {
+        if let Some(content_dir) = paks_dir.parent() {
+            if let Some(project_dir) = content_dir.parent() {
+                let candidate = project_dir.join("Binaries").join("Win64");
+                if candidate.is_dir() {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    // Or directly <GameRoot>/<Project>/Content/Paks
+    if let Some(content_dir) = mods_path.parent() {
+        if let Some(project_dir) = content_dir.parent() {
+            let candidate = project_dir.join("Binaries").join("Win64");
+            if candidate.is_dir() {
+                return Some(candidate);
+            }
+        }
+    }
+    if let Some(gp) = game_path.map(str::trim).filter(|s| !s.is_empty()) {
+        let gp_path = Path::new(gp);
+        let dir = if gp_path.is_file() {
+            gp_path.parent()?
+        } else {
+            gp_path
+        };
+        if dir
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(|n| n.eq_ignore_ascii_case("win64"))
+            .unwrap_or(false)
+        {
+            return Some(dir.to_path_buf());
+        }
+        let sub = match aurora_key {
+            Some("sp") => vec![
+                dir.join("SilverPalace").join("Binaries").join("Win64"),
+                dir.join("Silver Palace").join("SilverPalace").join("Binaries").join("Win64"),
+            ],
+            Some("nte") => vec![
+                dir.join("HT").join("Binaries").join("Win64"),
+            ],
+            _ => vec![],
+        };
+        if let Some(found) = sub.into_iter().find(|p| p.is_dir()) {
+            return Some(found);
+        }
+    }
+    None
+}
+
+fn aurora_addon_display_label(key: &str, is_en: bool) -> String {
+    match (key, is_en) {
+        ("csn_rem", true) => "Censorship Remover".to_string(),
+        ("csn_rem", false) => "反虚化 (Censorship Remover)".to_string(),
+        ("hud_control", true) => "HUD Control".to_string(),
+        ("hud_control", false) => "HUD Control".to_string(),
+        ("uid_rem", true) => "Hide UID".to_string(),
+        ("uid_rem", false) => "隐藏 UID".to_string(),
+        ("optsc", _) => "OptiScaler".to_string(),
+        ("rshd", _) => "ReShade".to_string(),
+        _ => key.to_string(),
+    }
+}
+
+fn build_ue_environment_check(
+    settings: &Settings,
+    game_def: &GameDef,
+    mods_path: &str,
+    game_path: Option<&str>,
+    loader_path: Option<&str>,
+    aurora_cfg: Option<&AuroraConfigInfo>,
+    is_en: bool,
+) -> EnvironmentCheck {
+    let mp = Path::new(mods_path);
+    let exists = !mods_path.trim().is_empty() && mp.is_dir();
+
+    let aurora_exe = loader_path
+        .and_then(resolve_aurora_exe)
+        .or_else(|| settings.aurora_root.as_deref().and_then(resolve_aurora_exe))
+        .or_else(|| {
+            aurora_cfg
+                .and_then(|c| c.app_location.as_deref())
+                .and_then(resolve_aurora_exe)
+        })
+        .map(|p| normalize_display_path(&p.to_string_lossy()));
+
+    let mut everlight_ready: Option<bool> = None;
+    let mut conflicting_win64_files: Vec<String> = Vec::new();
+    let mut aurora_addons: Vec<AuroraAddonStatus> = Vec::new();
+
+    if game_def.aurora_game_key.is_some() {
+        let win64 = infer_win64_dir_for_ue(mp, game_path, game_def.aurora_game_key.as_deref());
+        if let Some(win64_dir) = win64 {
+            let everlight_asi = win64_dir.join("Everlight").join("Everlight.asi");
+            let ready = everlight_asi.is_file();
+            everlight_ready = Some(ready);
+            if ready && win64_dir.join("dbghelp.dll").is_file() {
+                for suspect in ["winmm.dll", "sp-greendamn.asi"] {
+                    if win64_dir.join(suspect).is_file() {
+                        conflicting_win64_files.push(suspect.to_string());
+                    }
+                }
+            }
+        } else if exists {
+            everlight_ready = Some(false);
+        }
+
+        if let (Some(key), Some(cfg)) = (game_def.aurora_game_key.as_deref(), aurora_cfg) {
+            if let Some(g_cfg) = cfg.games.get(&key.to_ascii_lowercase()) {
+                for addon_key in ["csn_rem", "hud_control", "uid_rem"] {
+                    if let Some(&enabled) = g_cfg.addons.get(addon_key) {
+                        aurora_addons.push(AuroraAddonStatus {
+                            key: addon_key.to_string(),
+                            label: aurora_addon_display_label(addon_key, is_en),
+                            enabled,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    EnvironmentCheck {
+        game_id: game_def.id.clone(),
+        root: if exists {
+            normalize_display_path(&mp.to_string_lossy())
+        } else {
+            String::new()
+        },
+        mods_path: mods_path.to_string(),
+        d3dx_path: String::new(),
+        status: if exists {
+            "ok".to_string()
+        } else {
+            "no-root".to_string()
+        },
+        detail: Some(if exists {
+            if is_en {
+                "UE Paks directory detected".to_string()
+            } else {
+                "已检测到 UE Paks 目录".to_string()
+            }
+        } else if is_en {
+            "UE Paks directory is not configured".to_string()
+        } else {
+            "尚未配置 UE Paks 目录".to_string()
+        }),
+        shader_cache: None,
+        shader_fixes: None,
+        auto_save_interval: None,
+        reload_config_key: None,
+        reload_config_display: None,
+        loader_version: None,
+        engine: Some(ENGINE_UE_PAK.to_string()),
+        aurora_exe,
+        everlight_ready,
+        aurora_addons,
+        conflicting_win64_files,
+    }
+}
+
+/// Detects XXMI root, Aurora root, per-game Mods folders, loader executables, and installed game binaries.
 pub fn detect_xxmi_and_game_paths(
     settings: &Settings,
     explicit_xxmi_root: Option<&str>,
 ) -> AutoDetectPathsResult {
+    detect_all_paths(settings, explicit_xxmi_root, None)
+}
+
+pub fn detect_all_paths(
+    settings: &Settings,
+    explicit_xxmi_root: Option<&str>,
+    explicit_aurora_root: Option<&str>,
+) -> AutoDetectPathsResult {
     let mut next_settings = settings.clone();
     let registry_apps = query_registry_apps();
+    let aurora_cfg = read_aurora_config();
 
+    // --- Resolve XXMI root ---
     let mut xxmi_candidates: Vec<PathBuf> = Vec::new();
     if let Some(raw) = explicit_xxmi_root.map(str::trim).filter(|s| !s.is_empty()) {
         if let Some(inferred) = infer_xxmi_root_from_path(raw) {
@@ -540,6 +879,51 @@ pub fn detect_xxmi_and_game_paths(
         next_settings.xxmi_root = Some(normalize_display_path(&root.to_string_lossy()));
     }
 
+    // --- Resolve Aurora exe / root ---
+    let mut aurora_exe_candidates: Vec<PathBuf> = Vec::new();
+    if let Some(raw) = explicit_aurora_root.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(exe) = resolve_aurora_exe(raw) {
+            aurora_exe_candidates.push(exe);
+        }
+    }
+    if let Some(raw) = next_settings.aurora_root.as_deref() {
+        if let Some(exe) = resolve_aurora_exe(raw) {
+            aurora_exe_candidates.push(exe);
+        }
+    }
+    if let Some(raw) = aurora_cfg.as_ref().and_then(|c| c.app_location.as_deref()) {
+        if let Some(exe) = resolve_aurora_exe(raw) {
+            aurora_exe_candidates.push(exe);
+        }
+    }
+    for app in &registry_apps {
+        if app.display_name.to_lowercase().contains("aurora") {
+            if !app.install_location.trim().is_empty() {
+                if let Some(exe) = resolve_aurora_exe(app.install_location.trim()) {
+                    aurora_exe_candidates.push(exe);
+                }
+            }
+            for raw in [&app.display_icon, &app.uninstall_string] {
+                if let Some(p) = clean_registry_path(raw) {
+                    if let Some(exe) = resolve_aurora_exe(&p.to_string_lossy()) {
+                        aurora_exe_candidates.push(exe);
+                    } else if let Some(parent) = p.parent() {
+                        if let Some(exe) = resolve_aurora_exe(&parent.to_string_lossy()) {
+                            aurora_exe_candidates.push(exe);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let resolved_aurora_exe = aurora_exe_candidates.into_iter().find(|p| p.is_file());
+    let resolved_aurora_root_str = resolved_aurora_exe
+        .as_deref()
+        .map(aurora_root_from_exe);
+    if let Some(root_str) = &resolved_aurora_root_str {
+        next_settings.aurora_root = Some(root_str.clone());
+    }
+
     let config_hints = resolved_xxmi_root
         .as_deref()
         .map(read_xxmi_config_importers)
@@ -548,13 +932,88 @@ pub fn detect_xxmi_and_game_paths(
         .as_deref()
         .and_then(find_xxmi_launcher_exe);
 
-    let force_overwrite_from_explicit = explicit_xxmi_root.is_some();
+    let force_overwrite_xxmi = explicit_xxmi_root.is_some();
+    let force_overwrite_aurora = explicit_aurora_root.is_some();
     let launcher_names = launcher_exe_candidates();
     let games = get_all_games(&next_settings);
     let mut detected_set = HashSet::new();
     let mut detected_games = Vec::new();
+    let mut missing_loaders_set = HashSet::new();
 
     for game in &games {
+        // --- Branch A: Aurora / UE-only games ---
+        if let Some(aurora_key) = game.aurora_game_key.as_deref() {
+            let cfg_game = aurora_cfg
+                .as_ref()
+                .and_then(|c| c.games.get(&aurora_key.to_ascii_lowercase()));
+            let game_exe_names = exe_candidates_for_game(game);
+            let mut launcher_plus_exe = launcher_names.clone();
+            for n in &game_exe_names {
+                if !launcher_plus_exe.iter().any(|x| x.eq_ignore_ascii_case(n)) {
+                    launcher_plus_exe.push(n.clone());
+                }
+            }
+
+            let cfg_dir = cfg_game
+                .and_then(|g| g.game_path.as_deref())
+                .map(PathBuf::from)
+                .filter(|p| p.is_dir());
+            let reg_dirs = game_specific_registry_hints(&registry_apps, game);
+            let detected_game_dir = cfg_dir.or_else(|| reg_dirs.iter().find(|d| d.is_dir()).cloned());
+
+            let detected_mods = detected_game_dir
+                .as_deref()
+                .and_then(|d| infer_aurora_mods_dir(d, aurora_key));
+
+            let detected_game_exe = detected_game_dir
+                .as_deref()
+                .and_then(|dir| {
+                    dir.parent()
+                        .and_then(|p| find_exe_in_dir(p, &launcher_names))
+                        .or_else(|| find_exe_in_dir(dir, &launcher_plus_exe))
+                })
+                .or_else(|| {
+                    reg_dirs
+                        .iter()
+                        .find_map(|dir| find_exe_in_dir(dir, &launcher_plus_exe))
+                });
+
+            let gs = next_settings
+                .games
+                .entry(game.id.clone())
+                .or_insert_with(GameSettings::default);
+
+            let mut any_detected = false;
+            if let Some(mods) = detected_mods {
+                let mods_str = normalize_display_path(&mods.to_string_lossy());
+                if force_overwrite_aurora || gs.mods_path.trim().is_empty() {
+                    gs.mods_path = mods_str;
+                }
+                any_detected = true;
+            }
+            if let Some(game_exe) = detected_game_exe {
+                let existing_valid = gs
+                    .game_path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| Path::new(s).is_file())
+                    .unwrap_or(false);
+                if !existing_valid {
+                    gs.game_path = Some(normalize_display_path(&game_exe.to_string_lossy()));
+                }
+                any_detected = true;
+                if resolved_aurora_exe.is_none() {
+                    missing_loaders_set.insert("aurora".to_string());
+                }
+            }
+            if any_detected && detected_set.insert(game.id.clone()) {
+                detected_games.push(game.id.clone());
+            }
+            continue;
+        }
+
+        // --- Branch B: XXMI games (including dual-engine WuWa's WWMI side) ---
         let code = importer_code_for_game(game);
         let hint = code
             .as_deref()
@@ -590,6 +1049,7 @@ pub fn detect_xxmi_and_game_paths(
             }
         }
 
+        let specific_reg_dirs = game_specific_registry_hints(&registry_apps, game);
         let current_mods_nonempty = settings
             .games
             .get(&game.id)
@@ -597,16 +1057,15 @@ pub fn detect_xxmi_and_game_paths(
             .unwrap_or(false);
         let has_active_game_or_mods = detected_mods.is_some()
             || current_mods_nonempty
+            || !specific_reg_dirs.is_empty()
             || hint
                 .and_then(|h| h.game_folder.as_deref())
                 .map(|p| p.is_dir())
                 .unwrap_or(false);
 
-        // Priority A: Importer.launcher_folder
         let detected_game_exe = hint
             .and_then(|h| h.launcher_folder.as_deref())
             .and_then(|dir| find_exe_in_dir(dir, &launcher_plus_exe))
-            // Priority B: Parent / grandparent of Importer.game_folder (e.g. Hypergryph / miHoYo Launcher)
             .or_else(|| {
                 hint.and_then(|h| h.game_folder.as_deref()).and_then(|gf| {
                     let parent1 = gf.parent();
@@ -618,16 +1077,19 @@ pub fn detect_xxmi_and_game_paths(
                         })
                 })
             })
-            // Priority C: Registry official launcher if game/mods is configured
+            .or_else(|| {
+                specific_reg_dirs
+                    .iter()
+                    .find_map(|dir| find_exe_in_dir(dir, &launcher_plus_exe))
+            })
             .or_else(|| {
                 if !has_active_game_or_mods {
                     return None;
                 }
-                registry_hints_for_game(&registry_apps, game)
+                shared_launcher_registry_hints(&registry_apps, game)
                     .into_iter()
                     .find_map(|dir| find_exe_in_dir(&dir, &launcher_plus_exe))
             })
-            // Priority D: Explicit start_exe_path or direct game binary inside Importer.game_folder
             .or_else(|| {
                 hint.and_then(|h| h.start_exe_path.clone())
                     .filter(|p| p.is_file())
@@ -641,42 +1103,82 @@ pub fn detect_xxmi_and_game_paths(
             .games
             .entry(game.id.clone())
             .or_insert_with(GameSettings::default);
+        let active_engine = crate::games::effective_game_engine(game, Some(gs));
 
         let mut any_detected = false;
         if let Some(mods) = detected_mods {
             let mods_str = normalize_display_path(&mods.to_string_lossy());
-            let same_normalized = !gs.mods_path.trim().is_empty()
-                && normalize_display_path(&gs.mods_path).eq_ignore_ascii_case(&mods_str);
-            if force_overwrite_from_explicit || gs.mods_path.trim().is_empty() || same_normalized {
-                gs.mods_path = mods_str;
+            if active_engine == ENGINE_XXMI {
+                let same_normalized = !gs.mods_path.trim().is_empty()
+                    && normalize_display_path(&gs.mods_path).eq_ignore_ascii_case(&mods_str);
+                if force_overwrite_xxmi || gs.mods_path.trim().is_empty() || same_normalized {
+                    gs.mods_path = mods_str.clone();
+                }
+            } else {
+                let entry = gs.engine_profiles.entry(ENGINE_XXMI.to_string()).or_default();
+                if force_overwrite_xxmi || entry.mods_path.trim().is_empty() {
+                    entry.mods_path = mods_str;
+                }
             }
             any_detected = true;
         }
         if let Some(loader) = &default_loader {
             let loader_str = normalize_display_path(&loader.to_string_lossy());
-            if any_detected
-                && (force_overwrite_from_explicit
-                    || gs
-                        .loader_path
-                        .as_deref()
-                        .map(|s| s.trim().is_empty())
-                        .unwrap_or(true))
-            {
-                gs.loader_path = Some(loader_str);
+            if any_detected {
+                if active_engine == ENGINE_XXMI {
+                    if force_overwrite_xxmi
+                        || gs
+                            .loader_path
+                            .as_deref()
+                            .map(|s| s.trim().is_empty())
+                            .unwrap_or(true)
+                    {
+                        gs.loader_path = Some(loader_str);
+                    }
+                } else {
+                    let entry = gs.engine_profiles.entry(ENGINE_XXMI.to_string()).or_default();
+                    if force_overwrite_xxmi
+                        || entry
+                            .loader_path
+                            .as_deref()
+                            .map(|s| s.trim().is_empty())
+                            .unwrap_or(true)
+                    {
+                        entry.loader_path = Some(loader_str);
+                    }
+                }
             }
         }
         if let Some(game_exe) = detected_game_exe {
-            let existing_valid = gs
-                .game_path
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|s| Path::new(s).is_file())
-                .unwrap_or(false);
-            if !existing_valid {
-                gs.game_path = Some(normalize_display_path(&game_exe.to_string_lossy()));
+            let exe_str = normalize_display_path(&game_exe.to_string_lossy());
+            if active_engine == ENGINE_XXMI {
+                let existing_valid = gs
+                    .game_path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| Path::new(s).is_file())
+                    .unwrap_or(false);
+                if !existing_valid {
+                    gs.game_path = Some(exe_str);
+                }
+            } else {
+                let entry = gs.engine_profiles.entry(ENGINE_XXMI.to_string()).or_default();
+                let existing_valid = entry
+                    .game_path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| Path::new(s).is_file())
+                    .unwrap_or(false);
+                if !existing_valid {
+                    entry.game_path = Some(exe_str);
+                }
             }
             any_detected = true;
+            if resolved_xxmi_root.is_none() && code.is_some() {
+                missing_loaders_set.insert("xxmi".to_string());
+            }
         }
 
         if any_detected && detected_set.insert(game.id.clone()) {
@@ -684,10 +1186,17 @@ pub fn detect_xxmi_and_game_paths(
         }
     }
 
+    let mut missing_loaders: Vec<String> = missing_loaders_set.into_iter().collect();
+    missing_loaders.sort();
+
     AutoDetectPathsResult {
-        ok: true,
+        ok: resolved_xxmi_root.is_some()
+            || resolved_aurora_exe.is_some()
+            || !detected_games.is_empty(),
         xxmi_root: resolved_xxmi_root.map(|p| normalize_display_path(&p.to_string_lossy())),
+        aurora_root: resolved_aurora_root_str,
         detected_games,
+        missing_loaders,
         settings: Some(next_settings),
         error: None,
     }
@@ -996,7 +1505,33 @@ pub fn read_d3dx_reload_config(mods_path: &Path) -> Option<String> {
     parse_d3dx_reload_config(&text)
 }
 
-/// Checks `d3dx.ini` `exclude_recursive = DISABLED*`, `ShaderCache`, and `ShaderFixes` per game.
+fn profile_paths_for_engine<'a>(
+    game: &GameDef,
+    gs: Option<&'a GameSettings>,
+    engine: &str,
+) -> (String, Option<&'a str>, Option<&'a str>) {
+    let Some(gs) = gs else {
+        return (String::new(), None, None);
+    };
+    let active = crate::games::effective_game_engine(game, Some(gs));
+    if active == engine {
+        return (
+            gs.mods_path.trim().to_string(),
+            gs.game_path.as_deref(),
+            gs.loader_path.as_deref(),
+        );
+    }
+    if let Some(prof) = gs.engine_profiles.get(engine) {
+        return (
+            prof.mods_path.trim().to_string(),
+            prof.game_path.as_deref(),
+            prof.loader_path.as_deref(),
+        );
+    }
+    (String::new(), None, None)
+}
+
+/// Checks both 3DMigoto/XXMI (`d3dx.ini`, `ShaderCache`, `ShaderFixes`) and UE Paks/Aurora environments per supported engine.
 pub fn check_environment_for_settings(
     settings: &Settings,
     game_id: Option<&str>,
@@ -1006,134 +1541,179 @@ pub fn check_environment_for_settings(
     let target_ids: Vec<String> = if let Some(gid) = game_id {
         vec![gid.to_string()]
     } else {
-        all_games.into_iter().map(|g| g.id).collect()
+        all_games.iter().map(|g| g.id.clone()).collect()
     };
+    let aurora_cfg = read_aurora_config();
 
     let mut result = Vec::new();
     for target in target_ids {
-        let mods_path = settings
-            .games
-            .get(&target)
-            .map(|g| g.mods_path.trim().to_string())
-            .unwrap_or_default();
-        if mods_path.is_empty() {
-            result.push(EnvironmentCheck {
-                game_id: target,
-                mods_path,
-                root: String::new(),
-                d3dx_path: String::new(),
-                status: "no-root".to_string(),
-                detail: Some(if is_en {
-                    "Mods directory is not configured".to_string()
-                } else {
-                    "尚未配置 Mods 目录".to_string()
-                }),
-                shader_cache: None,
-                shader_fixes: None,
-                auto_save_interval: None,
-                reload_config_key: None,
-                reload_config_display: None,
-                loader_version: None,
-            });
+        let Some(game_def) = all_games.iter().find(|g| g.id == target) else {
             continue;
-        }
+        };
+        let gs = settings.games.get(&target);
+        let engines: Vec<String> = if game_def.supported_engines.is_empty() {
+            vec![crate::games::normalize_engine(&game_def.default_engine).to_string()]
+        } else {
+            game_def.supported_engines.clone()
+        };
 
-        let root = resolve_env_root(&mods_path).unwrap_or_else(|| PathBuf::from(&mods_path));
-        let d3dx_path = root.join("d3dx.ini");
-        let root_str = normalize_display_path(&root.to_string_lossy());
-        let d3dx_str = normalize_display_path(&d3dx_path.to_string_lossy());
+        for eng in engines {
+            let norm_eng = crate::games::normalize_engine(&eng);
+            let (mods_path, game_path, loader_path) =
+                profile_paths_for_engine(game_def, gs, norm_eng);
 
-        if !d3dx_path.is_file() {
-            let (shader_cache, shader_fixes) = inspect_shader_extras(&root, &[]);
-            result.push(EnvironmentCheck {
-                game_id: target,
-                mods_path,
-                root: root_str,
-                d3dx_path: d3dx_str,
-                status: "missing-file".to_string(),
-                detail: Some(if is_en {
-                    "d3dx.ini not found".to_string()
-                } else {
-                    "未找到 d3dx.ini".to_string()
-                }),
-                shader_cache: Some(shader_cache),
-                shader_fixes: Some(shader_fixes),
-                auto_save_interval: None,
-                reload_config_key: None,
-                reload_config_display: None,
-                loader_version: None,
-            });
-            continue;
-        }
-
-        match fs::read(&d3dx_path) {
-            Ok(bytes) => {
-                let text = String::from_utf8_lossy(&bytes);
-                let raw_lines: Vec<&str> = text.lines().collect();
-                let mut ok = false;
-                for raw_line in &raw_lines {
-                    let clean = raw_line.split(';').next().unwrap_or("").trim();
-                    if let Some((lhs, rhs)) = clean.split_once('=') {
-                        if lhs.trim().eq_ignore_ascii_case("exclude_recursive")
-                            && rhs.split_whitespace().any(|tok| {
-                                tok.eq_ignore_ascii_case("DISABLED*")
-                                    || tok.eq_ignore_ascii_case("DISABLED")
-                            })
-                        {
-                            ok = true;
-                            break;
-                        }
-                    }
-                }
-                let (shader_cache, shader_fixes) = inspect_shader_extras(&root, &raw_lines);
-                let auto_save_interval = Some(parse_d3dx_auto_save_interval(&text).unwrap_or(60));
-                let reload_config_key = parse_d3dx_reload_config(&text);
-                let reload_config_display = reload_config_key
-                    .as_deref()
-                    .map(format_d3dx_reload_display);
-                let loader_version = detect_loader_version(&root, &text);
-                result.push(EnvironmentCheck {
-                    game_id: target,
-                    mods_path,
-                    root: root_str,
-                    d3dx_path: d3dx_str,
-                    status: if ok {
-                        "ok".to_string()
-                    } else {
-                        "missing-line".to_string()
-                    },
-                    detail: if ok {
-                        None
-                    } else {
-                        Some(if is_en {
-                            "Missing exclude_recursive = DISABLED* rule".to_string()
-                        } else {
-                            "缺少 exclude_recursive = DISABLED* 规则".to_string()
-                        })
-                    },
-                    shader_cache: Some(shader_cache),
-                    shader_fixes: Some(shader_fixes),
-                    auto_save_interval,
-                    reload_config_key,
-                    reload_config_display,
-                    loader_version,
-                });
+            if norm_eng == ENGINE_UE_PAK {
+                result.push(build_ue_environment_check(
+                    settings,
+                    game_def,
+                    &mods_path,
+                    game_path,
+                    loader_path,
+                    aurora_cfg.as_ref(),
+                    is_en,
+                ));
+                continue;
             }
-            Err(err) => {
+
+            if mods_path.is_empty() {
                 result.push(EnvironmentCheck {
-                    game_id: target,
+                    game_id: target.clone(),
                     mods_path,
-                    root: root_str,
-                    d3dx_path: d3dx_str,
-                    status: "missing-file".to_string(),
-                    detail: Some(err.to_string()),
+                    root: String::new(),
+                    d3dx_path: String::new(),
+                    status: "no-root".to_string(),
+                    detail: Some(if is_en {
+                        "Mods directory is not configured".to_string()
+                    } else {
+                        "尚未配置 Mods 目录".to_string()
+                    }),
                     shader_cache: None,
                     shader_fixes: None,
                     auto_save_interval: None,
                     reload_config_key: None,
                     reload_config_display: None,
                     loader_version: None,
+                    engine: Some(ENGINE_XXMI.to_string()),
+                    aurora_exe: None,
+                    everlight_ready: None,
+                    aurora_addons: Vec::new(),
+                    conflicting_win64_files: Vec::new(),
                 });
+                continue;
+            }
+
+            let root = resolve_env_root(&mods_path).unwrap_or_else(|| PathBuf::from(&mods_path));
+            let d3dx_path = root.join("d3dx.ini");
+            let root_str = normalize_display_path(&root.to_string_lossy());
+            let d3dx_str = normalize_display_path(&d3dx_path.to_string_lossy());
+
+            if !d3dx_path.is_file() {
+                let (shader_cache, shader_fixes) = inspect_shader_extras(&root, &[]);
+                result.push(EnvironmentCheck {
+                    game_id: target.clone(),
+                    mods_path,
+                    root: root_str,
+                    d3dx_path: d3dx_str,
+                    status: "missing-file".to_string(),
+                    detail: Some(if is_en {
+                        "d3dx.ini not found".to_string()
+                    } else {
+                        "未找到 d3dx.ini".to_string()
+                    }),
+                    shader_cache: Some(shader_cache),
+                    shader_fixes: Some(shader_fixes),
+                    auto_save_interval: None,
+                    reload_config_key: None,
+                    reload_config_display: None,
+                    loader_version: None,
+                    engine: Some(ENGINE_XXMI.to_string()),
+                    aurora_exe: None,
+                    everlight_ready: None,
+                    aurora_addons: Vec::new(),
+                    conflicting_win64_files: Vec::new(),
+                });
+                continue;
+            }
+
+            match fs::read(&d3dx_path) {
+                Ok(bytes) => {
+                    let text = String::from_utf8_lossy(&bytes);
+                    let raw_lines: Vec<&str> = text.lines().collect();
+                    let mut ok = false;
+                    for raw_line in &raw_lines {
+                        let clean = raw_line.split(';').next().unwrap_or("").trim();
+                        if let Some((lhs, rhs)) = clean.split_once('=') {
+                            if lhs.trim().eq_ignore_ascii_case("exclude_recursive")
+                                && rhs.split_whitespace().any(|tok| {
+                                    tok.eq_ignore_ascii_case("DISABLED*")
+                                        || tok.eq_ignore_ascii_case("DISABLED")
+                                })
+                            {
+                                ok = true;
+                                break;
+                            }
+                        }
+                    }
+                    let (shader_cache, shader_fixes) = inspect_shader_extras(&root, &raw_lines);
+                    let auto_save_interval = Some(parse_d3dx_auto_save_interval(&text).unwrap_or(60));
+                    let reload_config_key = parse_d3dx_reload_config(&text);
+                    let reload_config_display = reload_config_key
+                        .as_deref()
+                        .map(format_d3dx_reload_display);
+                    let loader_version = detect_loader_version(&root, &text);
+                    result.push(EnvironmentCheck {
+                        game_id: target.clone(),
+                        mods_path,
+                        root: root_str,
+                        d3dx_path: d3dx_str,
+                        status: if ok {
+                            "ok".to_string()
+                        } else {
+                            "missing-line".to_string()
+                        },
+                        detail: if ok {
+                            None
+                        } else {
+                            Some(if is_en {
+                                "Missing exclude_recursive = DISABLED* rule".to_string()
+                            } else {
+                                "缺少 exclude_recursive = DISABLED* 规则".to_string()
+                            })
+                        },
+                        shader_cache: Some(shader_cache),
+                        shader_fixes: Some(shader_fixes),
+                        auto_save_interval,
+                        reload_config_key,
+                        reload_config_display,
+                        loader_version,
+                        engine: Some(ENGINE_XXMI.to_string()),
+                        aurora_exe: None,
+                        everlight_ready: None,
+                        aurora_addons: Vec::new(),
+                        conflicting_win64_files: Vec::new(),
+                    });
+                }
+                Err(err) => {
+                    result.push(EnvironmentCheck {
+                        game_id: target.clone(),
+                        mods_path,
+                        root: root_str,
+                        d3dx_path: d3dx_str,
+                        status: "missing-file".to_string(),
+                        detail: Some(err.to_string()),
+                        shader_cache: None,
+                        shader_fixes: None,
+                        auto_save_interval: None,
+                        reload_config_key: None,
+                        reload_config_display: None,
+                        loader_version: None,
+                        engine: Some(ENGINE_XXMI.to_string()),
+                        aurora_exe: None,
+                        everlight_ready: None,
+                        aurora_addons: Vec::new(),
+                        conflicting_win64_files: Vec::new(),
+                    });
+                }
             }
         }
     }
@@ -1702,6 +2282,52 @@ mod tests {
         assert!(enable_excl.ok, "{:?}", enable_excl.error);
         let after_excl_on = check_environment_for_settings(&updated, Some("endfield"), true);
         assert_eq!(after_excl_on[0].status, "ok");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn reads_aurora_config_and_reports_dual_engine_env_checks() {
+        let root = std::env::temp_dir().join(format!("moddeck-aurora-cfg-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+
+        let cfg_path = root.join("config.json");
+        fs::write(
+            &cfg_path,
+            r#"{
+                "app_location": "D:\\Game-D\\Aurora\\Aurora.exe",
+                "games": {
+                    "sp": {
+                        "game_path": "D:\\Game-D\\SilverPalace\\Silver Palace",
+                        "csn_rem": true,
+                        "hud_control": false
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+
+        let cfg = read_aurora_config_from_path(&cfg_path).unwrap();
+        assert_eq!(
+            cfg.app_location.as_deref(),
+            Some("D:\\Game-D\\Aurora\\Aurora.exe")
+        );
+        assert_eq!(cfg.games["sp"].addons.get("csn_rem"), Some(&true));
+        assert_eq!(cfg.games["sp"].addons.get("hud_control"), Some(&false));
+
+        // Dual-engine WuWa should emit BOTH xxmi and ue-pak checks.
+        let settings = crate::settings::normalize_settings(crate::settings::default_settings());
+        let checks = check_environment_for_settings(&settings, Some("wuthering-waves"), true);
+        assert_eq!(checks.len(), 2);
+        assert!(checks.iter().any(|c| c.engine.as_deref() == Some(ENGINE_XXMI)));
+        assert!(checks.iter().any(|c| c.engine.as_deref() == Some(ENGINE_UE_PAK)));
+
+        // NTE should emit ONLY ue-pak check.
+        let nte_checks =
+            check_environment_for_settings(&settings, Some("neverness-to-everness"), true);
+        assert_eq!(nte_checks.len(), 1);
+        assert_eq!(nte_checks[0].engine.as_deref(), Some(ENGINE_UE_PAK));
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -159,6 +159,7 @@ pub fn launch_configured(settings: &Settings, game_id: &str, kind: &str) -> Simp
     };
 
     if kind == "loader" {
+        let active_engine = crate::games::effective_game_engine(&game, Some(gs));
         let custom_loader = gs.loader_path.as_deref().map(str::trim).unwrap_or("");
         if !custom_loader.is_empty() && !is_xxmi_launcher_exe(custom_loader) {
             let p = Path::new(custom_loader);
@@ -169,6 +170,29 @@ pub fn launch_configured(settings: &Settings, game_id: &str, kind: &str) -> Simp
                     Err(e) => SimpleResult { ok: false, error: Some(e) },
                 };
             }
+        }
+
+        if active_engine == crate::models::ENGINE_UE_PAK {
+            let aurora_exe = settings
+                .aurora_root
+                .as_deref()
+                .and_then(crate::detect::resolve_aurora_exe)
+                .or_else(|| {
+                    crate::detect::read_aurora_config()
+                        .and_then(|c| c.app_location)
+                        .and_then(|p| crate::detect::resolve_aurora_exe(&p))
+                });
+            if let Some(exe) = aurora_exe {
+                let cwd = exe.parent().unwrap_or_else(|| Path::new("."));
+                return match spawn_executable(&exe, &[], cwd) {
+                    Ok(()) => SimpleResult { ok: true, error: None },
+                    Err(e) => SimpleResult { ok: false, error: Some(e) },
+                };
+            }
+            return SimpleResult {
+                ok: false,
+                error: Some("Aurora.exe not found; please configure Aurora path in Settings".to_string()),
+            };
         }
 
         let mut xxmi_exe: Option<PathBuf> = None;

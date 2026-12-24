@@ -3,10 +3,30 @@ export type GameId =
   | 'honkai-star-rail'
   | 'zzz'
   | 'endfield'
+  | 'genshin-impact'
+  | 'honkai-impact-3'
+  | 'silver-palace'
   | 'neverness-to-everness'
   | (string & {})
 
+export type ModEngine = 'xxmi' | 'ue-pak'
+
 export type CharacterKind = 'character' | 'utility'
+
+export const VIRTUAL_UNCATEGORIZED_FOLDER = '_uncategorized'
+
+export interface EnginePathConfig {
+  modsPath: string
+  gamePath?: string
+  loaderPath?: string
+  launchArgs?: string
+}
+
+export interface AuroraModMeta {
+  version?: string
+  author?: string
+  supportLink?: string
+}
 
 export interface GameDef {
   id: GameId
@@ -15,6 +35,10 @@ export interface GameDef {
   shortName: string
   shortNameEn?: string
   loader: string
+  defaultEngine?: ModEngine
+  supportedEngines?: ModEngine[]
+  auroraGameKey?: string
+  defaultModsSubpath?: string
   exeHint?: string
   accent?: string
   isCustom?: boolean
@@ -26,7 +50,35 @@ export interface GameSettings {
   gamePath?: string
   loaderPath?: string
   launchArgs?: string
+  engine?: ModEngine
+  engineProfiles?: Record<string, EnginePathConfig>
+}
 
+export function getEffectiveGameEngine(game: GameDef, settings?: GameSettings | null): ModEngine {
+  const req = settings?.engine
+  if (req === 'ue-pak' || req === 'xxmi') {
+    if (!game.supportedEngines?.length || game.supportedEngines.includes(req)) {
+      return req
+    }
+  }
+  return game.defaultEngine === 'ue-pak' ? 'ue-pak' : 'xxmi'
+}
+
+export function getEffectiveLoaderLabel(game: GameDef, engine: ModEngine): string {
+  if (engine === 'ue-pak') {
+    if (game.auroraGameKey) return 'Aurora'
+    const upper = (game.loader || '').trim().toUpperCase()
+    if (['XXMI', '3DMIGOTO', 'WWMI', 'SRMI', 'ZZMI', 'EFMI', 'GIMI', 'HIMI', 'UE PAK'].includes(upper)) {
+      return 'UE Paks'
+    }
+    return game.loader || 'UE Paks'
+  }
+  const lower = (game.loader || '').trim().toLowerCase()
+  if (lower === 'aurora' || lower === 'ue paks' || lower === 'ue pak') {
+    if (game.id === 'wuthering-waves') return 'WWMI'
+    return '3DMigoto'
+  }
+  return game.loader || '3DMigoto'
 }
 
 export interface UiSettings {
@@ -95,6 +147,17 @@ export interface EnvironmentCheck {
   reloadConfigKey?: string
   reloadConfigDisplay?: string
   loaderVersion?: string
+  engine?: ModEngine
+  auroraExe?: string
+  everlightReady?: boolean
+  auroraAddons?: AuroraAddonStatus[]
+  conflictingWin64Files?: string[]
+}
+
+export interface AuroraAddonStatus {
+  key: string
+  label: string
+  enabled: boolean
 }
 
 export interface SyncAutoSaveIntervalResult {
@@ -119,9 +182,10 @@ export interface ImportSettings {
 }
 
 export interface Settings {
-  schemaVersion: 1
+  schemaVersion: number
   activeGameId: GameId
   xxmiRoot?: string
+  auroraRoot?: string
   games: Record<string, GameSettings>
   customGames?: GameDef[]
   hiddenGameIds?: string[]
@@ -166,6 +230,7 @@ export interface CharacterInfo {
   order: number
   kind: CharacterKind
   selectMode?: 'single' | 'multi'
+  isVirtual?: boolean
 }
 
 export interface ModInfo {
@@ -177,6 +242,11 @@ export interface ModInfo {
   previewUrl: string | null
   updatedAt: number
   fileCount?: number
+  modKind?: ModEngine
+  pakFiles?: string[]
+  pakMissingCompanions?: boolean
+  modMeta?: AuroraModMeta
+  requiresRestart?: boolean
 }
 
 export interface ModHotkey {
@@ -214,6 +284,12 @@ export interface ModDetails {
   iniFiles: string[]
   hotkeys: ModHotkey[]
   previewUrl: string | null
+  modKind?: ModEngine
+  pakFiles?: string[]
+  pakMissingCompanions?: boolean
+  modMeta?: AuroraModMeta
+  docFiles?: string[]
+  requiresRestart?: boolean
 }
 
 export interface GameSnapshot {
@@ -321,6 +397,7 @@ export interface ImportResult {
 export interface SettingsPatch {
   activeGameId?: GameId
   xxmiRoot?: string
+  auroraRoot?: string
   games?: Record<string, Partial<GameSettings>>
   customGames?: GameDef[]
   hiddenGameIds?: string[]
@@ -332,7 +409,9 @@ export interface SettingsPatch {
 export interface AutoDetectPathsResult {
   ok: boolean
   xxmiRoot?: string
+  auroraRoot?: string
   detectedGames: GameId[]
+  missingLoaders?: Array<'xxmi' | 'aurora' | string>
   settings?: Settings
   error?: string
 }
@@ -348,6 +427,8 @@ export interface AppInfo {
 
 export interface ToggleResult {
   ok: boolean
+  reloaded?: boolean
+  requiresRestart?: boolean
   error?: string
 }
 

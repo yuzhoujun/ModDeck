@@ -6,7 +6,7 @@ import type {
   GameSnapshot,
   UiSettings
 } from '../../../shared/types'
-import { isUtilityCategory } from '../../../shared/types'
+import { getEffectiveGameEngine, getEffectiveLoaderLabel, isUtilityCategory } from '../../../shared/types'
 import { CharacterCard } from '../components/CharacterCard'
 import { Icon } from '../components/Icon'
 import { ImportDropdown } from '../components/ImportDropdown'
@@ -41,8 +41,10 @@ export function LibraryView({
   globalConflictSeverity,
   activeConflictCount = 0,
   isConfiguredFilterActive,
+  auroraRoot,
   onDisableConfiguredFilter
 }: {
+  auroraRoot?: string
   game: GameDef
   snapshot: GameSnapshot
   query: string
@@ -55,7 +57,7 @@ export function LibraryView({
   onImport: () => void
   onImportFolder: () => void
   onRefresh: () => void
-  onOpenSettings: (tab?: 'general' | 'advanced' | 'games' | 'environment' | 'import' | 'storage' | 'about') => void
+  onOpenSettings: (tab?: 'general' | 'games' | 'engines' | 'import' | 'storage' | 'about') => void
   onLaunchGame: () => void
   onLaunchLoader: () => void
   onReorderCharacters: (folders: string[]) => void
@@ -135,15 +137,20 @@ export function LibraryView({
     setDragFolder(null)
   }
 
+  const engine = getEffectiveGameEngine(game, snapshot.settings)
   const canLaunchGame = Boolean(snapshot.settings.gamePath)
-  const canLaunchLoader = Boolean(snapshot.settings.loaderPath)
+  const canLaunchLoader =
+    Boolean(snapshot.settings.loaderPath) ||
+    (engine === 'ue-pak' && Boolean(game.auroraGameKey) && Boolean(auroraRoot?.trim()))
+  const loaderLabel = getEffectiveLoaderLabel(game, engine)
+  const isUePak = engine === 'ue-pak'
 
   return (
     <div className="view">
       <header className="view-head">
         <div>
           <div className="eyebrow" style={{ color: game.accent }}>
-            {getLocaleGameShortName(game, effectiveLocale)} · {game.loader}
+            {getLocaleGameShortName(game, effectiveLocale)} · {loaderLabel}
           </div>
           <h1>{t('library.title')}</h1>
           <p className="muted">
@@ -170,33 +177,35 @@ export function LibraryView({
             className="btn ghost"
             onClick={onLaunchLoader}
             disabled={!canLaunchLoader}
-            title={canLaunchLoader ? t('library.launchLoader', { loader: game.loader }) : t('library.launchLoaderHint')}
+            title={canLaunchLoader ? t('library.launchLoader', { loader: loaderLabel }) : t('library.launchLoaderHint')}
           >
             <Icon name="external" size={16} />
-            {t('library.launchLoader', { loader: game.loader })}
+            {t('library.launchLoader', { loader: loaderLabel })}
           </button>
           <button className="btn ghost" onClick={onRefresh} title={t('library.refreshTooltip')}>
             <Icon name="refresh" size={16} />
             {t('common.refresh')}
           </button>
-          <button
-            className={`btn ghost${globalConflictSeverity ? ` has-conflict-${globalConflictSeverity}` : ''}`}
-            onClick={() => onOpenConflictAudit?.()}
-            disabled={!snapshot.modsPathExists}
-            title={t('audit.toolbarTooltip')}
-          >
-            {globalConflictSeverity ? (
-              <span className={`conflict-dot inline sev-${globalConflictSeverity}`} />
-            ) : (
-              <Icon name="info" size={16} />
-            )}
-            {t('audit.toolbarBtn')}
-            {activeConflictCount > 0 ? (
-              <span className={`conflict-count-pill sev-${globalConflictSeverity || 'warning'}`}>
-                {activeConflictCount}
-              </span>
-            ) : null}
-          </button>
+          {!isUePak ? (
+            <button
+              className={`btn ghost${globalConflictSeverity ? ` has-conflict-${globalConflictSeverity}` : ''}`}
+              onClick={() => onOpenConflictAudit?.()}
+              disabled={!snapshot.modsPathExists}
+              title={t('audit.toolbarTooltip')}
+            >
+              {globalConflictSeverity ? (
+                <span className={`conflict-dot inline sev-${globalConflictSeverity}`} />
+              ) : (
+                <Icon name="info" size={16} />
+              )}
+              {t('audit.toolbarBtn')}
+              {activeConflictCount > 0 ? (
+                <span className={`conflict-count-pill sev-${globalConflictSeverity || 'warning'}`}>
+                  {activeConflictCount}
+                </span>
+              ) : null}
+            </button>
+          ) : null}
           <button className="btn ghost" onClick={onOpenRosterPresets} title={t('library.rosterPresetsTooltip')}>
             <Icon name="box" size={16} />
             {t('library.rosterPresets')}

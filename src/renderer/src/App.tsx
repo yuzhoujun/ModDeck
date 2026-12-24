@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react'
+import { getEffectiveGameEngine } from '../../shared/types'
 import type {
   Bootstrap,
   CharacterConflictSummary,
@@ -47,7 +48,7 @@ export default function App() {
   const [booting, setBooting] = useState(true)
   const [fatal, setFatal] = useState<string | null>(null)
   const [view, setView] = useState<View>('library')
-  const [settingsTab, setSettingsTab] = useState<'general' | 'advanced' | 'games' | 'environment' | 'import' | 'storage' | 'about'>('general')
+  const [settingsTab, setSettingsTab] = useState<'general' | 'games' | 'engines' | 'import' | 'storage' | 'about'>('general')
   const [selected, setSelected] = useState<CharacterInfo | null>(null)
   const [mods, setMods] = useState<ModInfo[]>([])
   const [modsLoading, setModsLoading] = useState(false)
@@ -218,8 +219,18 @@ export default function App() {
       .checkEnvironment(snapshot.game.id)
       .then((list) => {
         if (cancelled) return
-        const active = list.find((item) => item.gameId === snapshot.game.id)
-        setEnvWarning(active?.status === 'missing-line' ? active : null)
+        const activeEngine = getEffectiveGameEngine(snapshot.game, snapshot.settings)
+        const active = list.find(
+          (item) => item.gameId === snapshot.game.id && (!item.engine || item.engine === activeEngine)
+        )
+        if (active && activeEngine === 'ue-pak') {
+          const hasUeIssue =
+            snapshot.modsPathExists &&
+            (active.everlightReady === false || (active.conflictingWin64Files?.length ?? 0) > 0)
+          setEnvWarning(hasUeIssue ? active : null)
+        } else {
+          setEnvWarning(active?.status === 'missing-line' ? active : null)
+        }
       })
       .catch(() => {
         if (!cancelled) setEnvWarning(null)
@@ -487,6 +498,7 @@ export default function App() {
     const gameId = snapshot.game.id
     const originalFolder = mod.folderName
     const enable = !mod.enabled
+    const isUePak = getEffectiveGameEngine(snapshot.game, snapshot.settings) === 'ue-pak'
 
     setMods((list) =>
       list.map((item) =>
@@ -494,7 +506,7 @@ export default function App() {
           ? {
               ...item,
               enabled: enable,
-              folderName: enable ? item.name : `DISABLED_${item.name}`
+              folderName: isUePak ? item.folderName : enable ? item.name : `DISABLED_${item.name}`
             }
           : item
       )
@@ -512,6 +524,9 @@ export default function App() {
         notify(result.error || t('common.switchFailed'), 'err')
         await loadModsFor(gameId, selected)
         return
+      }
+      if (result.requiresRestart) {
+        notify(t('engine.restartRequiredToast'), 'info')
       }
       if (exclusive) await loadModsFor(gameId, selected)
       const snap = await refreshSnapshot(gameId)
@@ -881,6 +896,8 @@ export default function App() {
       )
       if (!result.ok) {
         notify(result.error || t('common.batchOpFailed'), 'err')
+      } else if (result.requiresRestart) {
+        notify(t('engine.restartRequiredToast'), 'info')
       }
       await loadModsFor(snapshot.game.id, selected)
       const snap = await refreshSnapshot(snapshot.game.id)
@@ -1300,22 +1317,34 @@ export default function App() {
             <div className="env-banner-main">
               <Icon name="box" size={18} />
               <div>
-                <strong>{t('common.efmiNoticeTitle')}</strong>
+                <strong>
+                  {envWarning.engine === 'ue-pak'
+                    ? t('common.ueNoticeTitle')
+                    : t('common.efmiNoticeTitle')}
+                </strong>
                 <span>
-                  {envWarning.detail || t('common.efmiNoticeDefault')}
+                  {envWarning.engine === 'ue-pak'
+                    ? (envWarning.conflictingWin64Files?.length ?? 0) > 0
+                      ? t('common.ueWin64Conflict', {
+                          files: envWarning.conflictingWin64Files!.join(', ')
+                        })
+                      : t('common.ueEverlightMissing')
+                    : envWarning.detail || t('common.efmiNoticeDefault')}
                 </span>
               </div>
             </div>
             <div className="env-banner-actions">
               <button
                 className="btn ghost small-btn"
-                onClick={() => void window.moddeck.openEnvironmentFolder(envWarning.gameId)}
+                onClick={() =>
+                  void window.moddeck.openEnvironmentFolder(envWarning.gameId, envWarning.engine)
+                }
               >{t('common.openDir')}</button>
               <button
                 className="btn ghost small-btn"
                 onClick={() => {
                   setEnvWarning(null)
-                  setSettingsTab('environment'); setView('settings');
+                  setSettingsTab('engines'); setView('settings');
                 }}
               >{t('sidebar.settings')}</button>
               <button
@@ -1397,6 +1426,7 @@ export default function App() {
         ) : view === 'character' && selected ? (
           <CharacterView
             game={snapshot.game}
+            engine={getEffectiveGameEngine(snapshot.game, snapshot.settings)}
             character={selected}
             mods={mods}
             loading={modsLoading}
@@ -1428,6 +1458,7 @@ export default function App() {
           />
         ) : (
           <LibraryView
+            auroraRoot={boot.settings.auroraRoot}
             game={snapshot.game}
             snapshot={snapshot}
             query={charQuery}

@@ -159,6 +159,9 @@ export function useI18n(): I18nContextValue {
 }
 
 export function getLocaleCharacterName(char: CharacterInfo, effectiveLocale: string): string {
+  if (char.folder === '_uncategorized' || char.isVirtual) {
+    return effectiveLocale === 'zh-CN' ? '未归类' : 'Uncategorized'
+  }
   if (effectiveLocale === 'zh-CN') {
     return char.displayName || char.folder
   }

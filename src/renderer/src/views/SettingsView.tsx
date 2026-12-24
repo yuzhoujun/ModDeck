@@ -5,6 +5,7 @@ import type {
   EnvironmentCheck,
   GameDef,
   InstallModeInfo,
+  ModEngine,
   RosterSyncStatus,
   Settings,
   SettingsPatch,
@@ -17,8 +18,10 @@ import { ReleaseNotesView } from '../components/ReleaseNotesView'
 import type { IconName } from '../components/Icon'
 import { errorMessage, formatBytes } from '../utils'
 import { useI18n, getLocaleGameName, getLocaleGameShortName } from '../i18n'
+import { getEffectiveGameEngine, getEffectiveLoaderLabel } from '../../../shared/types'
 
-type SettingsTab = 'general' | 'advanced' | 'games' | 'environment' | 'import' | 'storage' | 'about'
+type SettingsTab = 'general' | 'games' | 'engines' | 'import' | 'storage' | 'about'
+type EngineSubTab = 'xxmi' | 'ue-pak'
 
 export function SettingsView({
   games,
@@ -45,12 +48,54 @@ export function SettingsView({
 }) {
   const { t, setLocale, effectiveLocale, availableLocales } = useI18n()
   const [tab, setTab] = useState<SettingsTab>(initialTab)
+  const [engineSubTab, setEngineSubTab] = useState<EngineSubTab>('xxmi')
+  const [missingLoaders, setMissingLoaders] = useState<string[]>([])
+  const [presetGamesOpen, setPresetGamesOpen] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('moddeck.settings.presetGamesOpen')
+      return saved === null ? true : saved === '1'
+    } catch {
+      return true
+    }
+  })
+  const [customGamesOpen, setCustomGamesOpen] = useState<boolean>(() => {
+    try {
+      const saved = window.localStorage.getItem('moddeck.settings.customGamesOpen')
+      return saved === null ? true : saved === '1'
+    } catch {
+      return true
+    }
+  })
+
+  function togglePresetGames() {
+    setPresetGamesOpen((prev) => {
+      const next = !prev
+      try {
+        window.localStorage.setItem('moddeck.settings.presetGamesOpen', next ? '1' : '0')
+      } catch {
+        // ignore storage errors
+      }
+      return next
+    })
+  }
+
+  function toggleCustomGames() {
+    setCustomGamesOpen((prev) => {
+      const next = !prev
+      try {
+        window.localStorage.setItem('moddeck.settings.customGamesOpen', next ? '1' : '0')
+      } catch {
+        // ignore storage errors
+      }
+      return next
+    })
+  }
   useEffect(() => {
     setTab(initialTab)
   }, [initialTab])
   const [draft, setDraft] = useState<Settings>(settings)
   const [hotkeyDraft, setHotkeyDraft] = useState(settings.ui.overlayHotkey)
-  const [saveStatus, setSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle')
+  const [, setSaveStatus] = useState<'idle' | 'saving' | 'saved'>('idle')
   const [hotkeyMessage, setHotkeyMessage] = useState<string | null>(null)
   const [info, setInfo] = useState<AppInfo | null>(null)
   const [envResults, setEnvResults] = useState<EnvironmentCheck[]>([])
@@ -179,13 +224,18 @@ export function SettingsView({
     void persistPatch({ xxmiRoot: value }, debounced)
   }
 
+  function updateAuroraRoot(value: string, debounced = false) {
+    setDraft((current) => ({ ...current, auroraRoot: value }))
+    void persistPatch({ auroraRoot: value }, debounced)
+  }
+
   async function handlePickXxmiRoot() {
     try {
       const res = await window.moddeck.pickXxmiRoot()
-      if (res.settings) {
-        setDraft(res.settings)
-      }
+      if (res.settings) setDraft(res.settings)
+      if (res.missingLoaders) setMissingLoaders(res.missingLoaders)
       if (res.ok) {
+        void refreshEnvironment()
         onNotify(
           res.detectedGames.length > 0
             ? t('settings.notify.xxmiSyncedWithGames', { count: res.detectedGames.length })
@@ -197,24 +247,50 @@ export function SettingsView({
     }
   }
 
+  async function handlePickAuroraRoot() {
+    try {
+      const res = await window.moddeck.pickAuroraRoot()
+      if (res.settings) setDraft(res.settings)
+      if (res.missingLoaders) setMissingLoaders(res.missingLoaders)
+      if (res.ok) {
+        void refreshEnvironment()
+        onNotify(
+          res.detectedGames.length > 0
+            ? t('settings.notify.auroraSyncedWithGames', { count: res.detectedGames.length })
+            : t('settings.notify.auroraRootSaved')
+        )
+      }
+    } catch (error) {
+      onNotify(errorMessage(error), 'err')
+    }
+  }
+
   async function handleAutoDetectPaths() {
     setAutoDetecting(true)
     try {
       const res = await window.moddeck.autoDetectPaths()
-      if (res.settings) {
-        setDraft(res.settings)
-      }
+      if (res.settings) setDraft(res.settings)
+      setMissingLoaders(res.missingLoaders ?? [])
       if (res.ok) {
+        void refreshEnvironment()
         const names = res.detectedGames
           .map((gid) => {
             const g = games.find((item) => item.id === gid)
             return g ? getLocaleGameShortName(g, effectiveLocale) : gid
           })
           .join(' / ')
+        const loaders = [
+          res.xxmiRoot ? 'XXMI' : null,
+          res.auroraRoot ? 'Aurora' : null
+        ]
+          .filter(Boolean)
+          .join(' / ')
         onNotify(
           names
             ? t('settings.notify.autoDetectSuccessGames', { games: names })
-            : t('settings.notify.autoDetectSuccessXxmi')
+            : loaders
+              ? t('settings.notify.autoDetectSuccessLoaders', { loaders })
+              : t('settings.notify.autoDetectSuccessXxmi')
         )
       } else {
         onNotify(res.error || t('settings.notify.autoDetectNone'), 'info')
@@ -321,7 +397,7 @@ export function SettingsView({
   }
 
   useEffect(() => {
-    if ((tab === 'environment' || tab === 'advanced') && envResults.length === 0 && !envChecking) {
+    if (tab === 'engines' && !envChecking) {
       void refreshEnvironment()
     } else if (tab === 'storage' && !storageOverview && !storageLoading) {
       void refreshStorageOverview()
@@ -467,12 +543,16 @@ export function SettingsView({
     .map((e) => `${e.shortName} (${e.display})`)
     .join(' · ')
   const activeReloadEnv = envResults.find(
-    (item) => item.gameId === (draft.activeGameId || settings.activeGameId)
+    (item) =>
+      item.gameId === (draft.activeGameId || settings.activeGameId) &&
+      (!item.engine || item.engine === 'xxmi')
   )
   const activeReloadDisplay =
     activeReloadEnv?.reloadConfigDisplay || distinctReloadDisplays[0] || 'F10'
   const iniConfiguredCount = envResults.filter(
-    (item) => item.status === 'ok' || item.status === 'missing-line'
+    (item) =>
+      (!item.engine || item.engine === 'xxmi') &&
+      (item.status === 'ok' || item.status === 'missing-line')
   ).length
 
   function addIgnoredModDirFromInput() {
@@ -667,48 +747,229 @@ export function SettingsView({
 
   const tabs: Array<{ id: SettingsTab; label: string; icon: IconName }> = [
     { id: 'general', label: t('settings.tabGeneral'), icon: 'settings' },
-    { id: 'advanced', label: t('settings.tabAdvanced'), icon: 'sliders' },
     { id: 'games', label: t('settings.tabGames'), icon: 'folder' },
-    { id: 'environment', label: t('settings.tabEnvironment'), icon: 'box' },
+    { id: 'engines', label: t('settings.tabEngines'), icon: 'sliders' },
     { id: 'import', label: t('settings.tabImport'), icon: 'download' },
     { id: 'storage', label: t('settings.tabStorage'), icon: 'upload' },
     { id: 'about', label: t('settings.tabAbout'), icon: 'info' }
   ]
 
+  const xxmiGames = games.filter(
+    (g) => !g.supportedEngines?.length || g.supportedEngines.includes('xxmi')
+  )
+  const ueGames = games.filter((g) => g.supportedEngines?.includes('ue-pak'))
+  const presetGames = games.filter((g) => !g.isCustom)
+  const customGames = games.filter((g) => g.isCustom)
+  const xxmiReadyPath =
+    (draft.xxmiRoot ?? '').trim() ||
+    envResults.find((e) => (!e.engine || e.engine === 'xxmi') && Boolean(e.root))?.root ||
+    ''
+  const xxmiReady = Boolean(xxmiReadyPath)
+  const detectedAuroraExe =
+    envResults.find((e) => e.engine === 'ue-pak' && e.auroraExe)?.auroraExe ||
+    draft.auroraRoot ||
+    ''
+
+  function renderGameCard(game: GameDef) {
+    const value = draft.games[game.id]
+    const isHidden = (draft.hiddenGameIds ?? []).includes(game.id)
+    const activeEngine = getEffectiveGameEngine(game, value)
+    const loaderLabel = getEffectiveLoaderLabel(game, activeEngine)
+    const isUePak = activeEngine === 'ue-pak'
+    const multiEngine = (game.supportedEngines?.length ?? 1) > 1
+    return (
+      <div className="game-setting" key={game.id}>
+        <div className="game-setting-head">
+          <span className="dot" style={{ background: game.accent }} />
+          <strong>{getLocaleGameName(game, effectiveLocale)}</strong>
+          {game.isCustom ? (
+            <span className="game-badge-custom" title={t('customGame.customBadge')}>
+              {t('customGame.customTag')}
+            </span>
+          ) : null}
+          <span className="muted">({loaderLabel})</span>
+
+          <div className="grow" />
+
+          {multiEngine ? (
+            <select
+              className="game-engine-select"
+              value={activeEngine}
+              title={t('engine.modeHint')}
+              onChange={(event) => {
+                const nextEngine = (event.target.value === 'ue-pak' ? 'ue-pak' : 'xxmi') as ModEngine
+                if (nextEngine !== activeEngine) {
+                  updateGame(game.id, { engine: nextEngine }, false)
+                }
+              }}
+            >
+              <option value="xxmi">{t('engine.xxmiShort')}</option>
+              <option value="ue-pak">{t('engine.uePakShort')}</option>
+            </select>
+          ) : null}
+
+          <button
+            type="button"
+            className="icon-btn"
+            style={isHidden ? { opacity: 0.5 } : undefined}
+            title={isHidden ? t('settings.games.showInSidebar') : t('settings.games.hideInSidebar')}
+            onClick={async () => {
+              const currentHidden = draft.hiddenGameIds ?? []
+              const nextHidden = isHidden
+                ? currentHidden.filter((id) => id !== game.id)
+                : [...currentHidden, game.id]
+              setDraft((prev) => ({ ...prev, hiddenGameIds: nextHidden }))
+              await window.moddeck.toggleGameVisibility(game.id)
+            }}
+          >
+            <Icon name={isHidden ? 'eyeOff' : 'eye'} size={15} />
+          </button>
+
+          {game.isCustom && onEditCustomGame ? (
+            <button
+              type="button"
+              className="icon-btn"
+              title={t('settings.games.editCustomGame')}
+              onClick={() => onEditCustomGame(game)}
+            >
+              <Icon name="edit" size={14} />
+            </button>
+          ) : null}
+
+          {game.isCustom && onDeleteCustomGame ? (
+            <button
+              type="button"
+              className="icon-btn danger-hover"
+              title={t('settings.games.deleteCustomGame')}
+              onClick={async () => {
+                const confirmed = window.confirm(
+                  t('customGame.confirmDelete', { name: game.name })
+                )
+                if (!confirmed) return
+                try {
+                  await onDeleteCustomGame(game.id)
+                } catch (err) {
+                  onNotify(errorMessage(err), 'err')
+                }
+              }}
+            >
+              <Icon name="trash" size={14} />
+            </button>
+          ) : null}
+        </div>
+
+        <label className="field">
+          <span>{t('settings.games.modsPathLabel', { loader: loaderLabel })}</span>
+          <div className="field-row">
+            <input
+              className="input"
+              value={value?.modsPath ?? ''}
+              placeholder={
+                isUePak
+                  ? t('engine.ueModsPlaceholder')
+                  : t('settings.games.modsPlaceholder', { loader: loaderLabel })
+              }
+              onChange={(event) =>
+                updateGame(game.id, { modsPath: event.target.value }, true)
+              }
+            />
+            <button
+              className="icon-btn"
+              title={t('settings.games.pickFolderTooltip')}
+              onClick={() =>
+                pickInto(game.id, 'modsPath', () => window.moddeck.pickModsFolder())
+              }
+            >
+              <Icon name="folder" size={17} />
+            </button>
+          </div>
+        </label>
+
+        {game.isCustom ? (
+          <label className="field">
+            <span>{t('customGame.loaderPathLabel')}</span>
+            <div className="field-row">
+              <input
+                className="input"
+                value={value?.loaderPath ?? ''}
+                placeholder={t('customGame.loaderPathPlaceholder')}
+                onChange={(event) =>
+                  updateGame(game.id, { loaderPath: event.target.value }, true)
+                }
+              />
+              <button
+                className="icon-btn"
+                title={t('engine.pickLoaderTooltip')}
+                onClick={() =>
+                  pickInto(game.id, 'loaderPath', () => window.moddeck.pickLoader())
+                }
+              >
+                <Icon name="folder" size={17} />
+              </button>
+            </div>
+          </label>
+        ) : null}
+
+        <label className="field">
+          <span>{t('settings.games.gamePathLabel')}</span>
+          <div className="field-row">
+            <input
+              className="input"
+              value={value?.gamePath ?? ''}
+              placeholder={t('settings.games.gamePathPlaceholder', { exe: game.exeHint || 'Game.exe' })}
+              onChange={(event) =>
+                updateGame(game.id, { gamePath: event.target.value }, true)
+              }
+            />
+            <button
+              className="icon-btn"
+              title={t('settings.games.pickGameTooltip')}
+              onClick={() =>
+                pickInto(game.id, 'gamePath', () => window.moddeck.pickGameExe())
+              }
+            >
+              <Icon name="folder" size={17} />
+            </button>
+          </div>
+        </label>
+
+        <label className="field">
+          <span>{t('settings.games.launchArgsLabel')}</span>
+          <input
+            className="input"
+            value={value?.launchArgs ?? ''}
+            placeholder={t('settings.games.argsPlaceholder')}
+            onChange={(event) =>
+              updateGame(game.id, { launchArgs: event.target.value }, true)
+            }
+          />
+        </label>
+      </div>
+    )
+  }
+
   return (
     <div className="view">
-      <header className="view-head">
-        <div>
-          <div className="eyebrow">{t('settings.eyebrow')}</div>
-          <h1>{t('settings.title')}</h1>
-          <p className="muted">{t('settings.desc')}</p>
-        </div>
-        <div className="actions">
-          <div className={`settings-saved-pill ${saveStatus}`}>
-            <span className="status-dot-pulse" />
-            <span>
-              {saveStatus === 'saving'
-                ? t('settings.autoSaveSaving')
-                : saveStatus === 'saved'
-                  ? t('settings.autoSaveSaved')
-                  : t('settings.autoSaveIdle')}
-            </span>
-          </div>
-        </div>
+      <header className="settings-view-head">
+        <h1>{t('settings.title')}</h1>
       </header>
 
-      <div className="settings-tabs">
-        {tabs.map((item) => (
-          <button
-            key={item.id}
-            className={`settings-tab${tab === item.id ? ' active' : ''}`}
-            onClick={() => setTab(item.id)}
-          >
-            <Icon name={item.icon} size={16} />
-            {item.label}
-          </button>
-        ))}
-      </div>
+      <div className="settings-layout">
+        <nav className="settings-nav" aria-label={t('settings.title')}>
+          {tabs.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={`settings-nav-item${tab === item.id ? ' active' : ''}`}
+              onClick={() => setTab(item.id)}
+            >
+              <Icon name={item.icon} size={16} />
+              <span>{item.label}</span>
+            </button>
+          ))}
+        </nav>
+
+        <div className="settings-content">
 
       {tab === 'general' ? (
         <>
@@ -726,7 +987,6 @@ export function SettingsView({
               </div>
               <div className="setting-row-text">
                 <h3>{t('settings.general.languageTitle')}</h3>
-                <p>{t('settings.general.languageDesc')}</p>
               </div>
             </div>
             <div className="setting-row-action" style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
@@ -773,7 +1033,6 @@ export function SettingsView({
               </div>
               <div className="setting-row-text">
                 <h3>{t('settings.general.closeBehaviorTitle')}</h3>
-                <p>{t('settings.general.closeBehaviorDesc')}</p>
               </div>
             </div>
             <div className="setting-row-action">
@@ -795,16 +1054,14 @@ export function SettingsView({
         </>
       ) : null}
 
-      {tab === 'advanced' ? (
-        <>
-          <section className="settings-card">
+      {tab === 'general' ? (
+        <section className="settings-card">
             <div className="settings-card-head">
               <div className="settings-card-icon">
                 <Icon name="sliders" size={18} />
               </div>
               <div>
                 <h3>{t('settings.general.overlayTitle')}</h3>
-                <p className="muted">{t('settings.general.overlayDesc')}</p>
               </div>
             </div>
 
@@ -880,6 +1137,615 @@ export function SettingsView({
           </section>
 
 
+      ) : null}
+
+
+
+      {tab === 'games' ? (
+        <section className="settings-card">
+          <div className="settings-card-head" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+            <div className="row" style={{ gap: '12px', alignItems: 'center', minWidth: 0 }}>
+              <div className="settings-card-icon" style={{ background: 'rgba(52, 211, 153, 0.12)', color: '#34d399', borderColor: 'rgba(52, 211, 153, 0.25)' }}>
+                <Icon name="folder" size={18} />
+              </div>
+              <div>
+                <h3>{t('settings.games.title')}</h3>
+              </div>
+            </div>
+            <button
+              type="button"
+              className="btn primary small-btn"
+              style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+              disabled={autoDetecting}
+              onClick={() => void handleAutoDetectPaths()}
+            >
+              <Icon name="refresh" size={14} />
+              {autoDetecting ? t('settings.games.autoDetecting') : t('settings.games.autoDetectAllBtn')}
+            </button>
+          </div>
+
+          <label className="check-row-card" style={{ marginBottom: '14px' }}>
+            <input
+              type="checkbox"
+              checked={draft.onlyShowConfiguredGames ?? false}
+              onChange={async (event) => {
+                const checked = event.target.checked
+                setDraft((prev) => ({ ...prev, onlyShowConfiguredGames: checked }))
+                await persistPatch({ onlyShowConfiguredGames: checked })
+              }}
+            />
+            <div>
+              <div style={{ fontWeight: 600, color: '#f1f5f9' }}>{t('settings.games.onlyShowConfiguredLabel')}</div>
+              <div className="muted small" style={{ marginTop: '2px' }}>
+                {t('settings.games.onlyShowConfiguredDesc')}
+              </div>
+            </div>
+          </label>
+
+          <div className="setting-group-box loader-inline-list" style={{ marginBottom: '16px' }}>
+            <div>
+              <div className="loader-inline-row">
+                <span className="loader-inline-label">{t('settings.games.xxmiPathShortLabel')}</span>
+                <input
+                  className="input"
+                  value={draft.xxmiRoot ?? ''}
+                  placeholder={t('settings.games.xxmiRootPlaceholder')}
+                  onChange={(event) => updateXxmiRoot(event.target.value, true)}
+                />
+                <button
+                  type="button"
+                  className="icon-btn"
+                  title={t('settings.games.pickFolderTooltip')}
+                  onClick={() => void handlePickXxmiRoot()}
+                >
+                  <Icon name="folder" size={17} />
+                </button>
+                <button
+                  type="button"
+                  className="btn ghost small-btn loader-get-btn"
+                  title={t('settings.engines.openXxmiLink')}
+                  onClick={() =>
+                    void window.moddeck.openExternalUrl('https://github.com/SpectrumQT/XXMI-Launcher/releases')
+                  }
+                >
+                  <span>{t('settings.games.getLoaderBtn')}</span>
+                  <Icon name="external" size={12} />
+                </button>
+              </div>
+              {missingLoaders.includes('xxmi') && !(draft.xxmiRoot ?? '').trim() ? (
+                <div className="loader-missing-tip">
+                  <Icon name="info" size={13} />
+                  <span>{t('settings.games.missingXxmiTip')}</span>
+                  <button
+                    type="button"
+                    className="btn ghost tiny-btn"
+                    onClick={() =>
+                      void window.moddeck.openExternalUrl('https://github.com/SpectrumQT/XXMI-Launcher/releases')
+                    }
+                  >
+                    XXMI-Launcher
+                    <Icon name="external" size={11} />
+                  </button>
+                </div>
+              ) : null}
+            </div>
+
+            <div>
+              <div className="loader-inline-row">
+                <span className="loader-inline-label">{t('settings.games.auroraPathShortLabel')}</span>
+                <input
+                  className="input"
+                  value={draft.auroraRoot ?? ''}
+                  placeholder={t('settings.games.auroraRootPlaceholder')}
+                  onChange={(event) => updateAuroraRoot(event.target.value, true)}
+                />
+                <button
+                  type="button"
+                  className="icon-btn"
+                  title={t('settings.games.pickFolderTooltip')}
+                  onClick={() => void handlePickAuroraRoot()}
+                >
+                  <Icon name="folder" size={17} />
+                </button>
+                <button
+                  type="button"
+                  className="btn ghost small-btn loader-get-btn"
+                  title={t('settings.engines.openAuroraLink')}
+                  onClick={() =>
+                    void window.moddeck.openExternalUrl('https://getaurora.moe/download')
+                  }
+                >
+                  <span>{t('settings.games.getLoaderBtn')}</span>
+                  <Icon name="external" size={12} />
+                </button>
+              </div>
+              {missingLoaders.includes('aurora') && !(draft.auroraRoot ?? '').trim() ? (
+                <div className="loader-missing-tip">
+                  <Icon name="info" size={13} />
+                  <span>{t('settings.games.missingAuroraTip')}</span>
+                  <button
+                    type="button"
+                    className="btn ghost tiny-btn"
+                    onClick={() =>
+                      void window.moddeck.openExternalUrl('https://getaurora.moe/download')
+                    }
+                  >
+                    getaurora.moe
+                    <Icon name="external" size={11} />
+                  </button>
+                </div>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="games-group-section">
+            <div className="games-group-header">
+              <button
+                type="button"
+                className="games-group-toggle"
+                onClick={togglePresetGames}
+                aria-expanded={presetGamesOpen}
+              >
+                <Icon name={presetGamesOpen ? 'chevronDown' : 'chevronRight'} size={14} />
+                <span>{t('settings.games.presetGamesTitle')} ({presetGames.length})</span>
+              </button>
+            </div>
+            {presetGamesOpen ? (
+              <div className="game-settings">
+                {presetGames.map(renderGameCard)}
+              </div>
+            ) : null}
+          </div>
+
+          <div className="games-group-section">
+            <div className="games-group-header">
+              <button
+                type="button"
+                className="games-group-toggle"
+                onClick={toggleCustomGames}
+                aria-expanded={customGamesOpen}
+              >
+                <Icon name={customGamesOpen ? 'chevronDown' : 'chevronRight'} size={14} />
+                <span>{t('settings.games.customGamesTitle')} ({customGames.length})</span>
+              </button>
+              {onAddCustomGame ? (
+                <button
+                  type="button"
+                  className="btn ghost small-btn"
+                  onClick={onAddCustomGame}
+                >
+                  <Icon name="plus" size={14} />
+                  {t('settings.games.addGameBtn')}
+                </button>
+              ) : null}
+            </div>
+            {customGamesOpen ? (
+              customGames.length > 0 ? (
+                <div className="game-settings">
+                  {customGames.map(renderGameCard)}
+                </div>
+              ) : (
+                <div className="games-group-empty">
+                  {t('settings.games.noCustomGamesHint')}
+                </div>
+              )
+            ) : null}
+          </div>
+        </section>
+      ) : null}
+
+      {tab === 'engines' ? (
+        <div className="settings-subtabs-bar">
+          <div className="settings-subtabs" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={engineSubTab === 'xxmi'}
+              className={`settings-subtab${engineSubTab === 'xxmi' ? ' active' : ''}`}
+              onClick={() => setEngineSubTab('xxmi')}
+            >
+              <Icon name="layers" size={14} />
+              {t('settings.engines.subtabXxmi')}
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={engineSubTab === 'ue-pak'}
+              className={`settings-subtab${engineSubTab === 'ue-pak' ? ' active' : ''}`}
+              onClick={() => setEngineSubTab('ue-pak')}
+            >
+              <Icon name="box" size={14} />
+              {t('settings.engines.subtabUePak')}
+            </button>
+          </div>
+          <div className="row" style={{ gap: '10px', alignItems: 'center' }}>
+            <label className="settings-subtabs-check">
+              <input
+                type="checkbox"
+                checked={draft.ui.envCheckEnabled}
+                onChange={(event) => {
+                  updateUi({ envCheckEnabled: event.target.checked })
+                  if (event.target.checked) void refreshEnvironment()
+                }}
+              />
+              <span>{t('settings.environment.checkStartup')}</span>
+            </label>
+            {draft.ui.envCheckNeverPrompt ? (
+              <button
+                type="button"
+                className="btn ghost tiny-btn"
+                onClick={() => updateUi({ envCheckNeverPrompt: false })}
+              >
+                {t('settings.environment.restorePrompt')}
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
+      {tab === 'engines' && engineSubTab === 'ue-pak' ? (
+        <>
+          <section className="settings-card">
+            <div className="settings-card-head" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+              <div className="row" style={{ gap: '12px', alignItems: 'center', minWidth: 0 }}>
+                <div className="settings-card-icon" style={{ background: 'rgba(167, 139, 250, 0.12)', color: '#a78bfa', borderColor: 'rgba(167, 139, 250, 0.25)' }}>
+                  <Icon name="box" size={18} />
+                </div>
+                <div>
+                  <h3>{t('settings.engines.ueEnvTitle')}</h3>
+                </div>
+              </div>
+              <div className="row" style={{ gap: '8px', alignItems: 'center', flexShrink: 0 }}>
+                <button
+                  type="button"
+                  className="btn ghost small-btn"
+                  onClick={() => void refreshEnvironment()}
+                  disabled={envChecking}
+                >
+                  <Icon name="refresh" size={14} />
+                  {envChecking ? t('settings.environment.checking') : t('settings.environment.recheck')}
+                </button>
+                <span
+                  className={`chip env-status-pill${detectedAuroraExe ? ' ok' : ''}`}
+                  title={detectedAuroraExe || t('settings.environment.notConfigured')}
+                >
+                  {detectedAuroraExe ? t('settings.engines.statusReady') : t('settings.environment.notConfigured')}
+                </span>
+              </div>
+            </div>
+
+            <div className="env-game-list">
+              {ueGames.length === 0 ? (
+                <div className="muted small">{t('settings.engines.noUeGames')}</div>
+              ) : ueGames.map((game) => {
+                const loaderLabel = getEffectiveLoaderLabel(game, 'ue-pak')
+                const env = envResults.find(
+                  (item) => item.gameId === game.id && item.engine === 'ue-pak'
+                )
+                const configured = env?.status === 'ok' && Boolean(env.root)
+                const csnAddon = env?.auroraAddons?.find((a) => a.key === 'csn_rem')
+                return (
+                  <div className={`env-game-card${configured ? '' : ' pending'}`} key={`${game.id}-ue`}>
+                    <div className="env-game-head">
+                      <span className="dot" style={{ background: game.accent }} />
+                      <strong>{getLocaleGameName(game, effectiveLocale)}</strong>
+                      <span className="muted">{loaderLabel}</span>
+                      {configured && env?.root ? (
+                        <button
+                          type="button"
+                          className="env-root-pill is-clickable"
+                          title={env.root}
+                          onClick={() => void window.moddeck.openEnvironmentFolder(game.id, 'ue-pak')}
+                        >
+                          <Icon name="folder" size={12} />
+                          <span>{env.root}</span>
+                        </button>
+                      ) : (
+                        <span className="chip">{t('settings.environment.notConfigured')}</span>
+                      )}
+                    </div>
+                    {configured ? (
+                      <>
+                        {typeof env?.everlightReady === 'boolean' ? (
+                          <div className={`env-rule-row small ${env.everlightReady ? 'is-ok' : 'is-warn'}`}>
+                            <span>
+                              {env.everlightReady
+                                ? t('settings.engines.everlightReady')
+                                : t('settings.engines.everlightMissing')}
+                            </span>
+                            <span className={`chip${env.everlightReady ? ' ok' : ''}`}>Everlight</span>
+                          </div>
+                        ) : null}
+                        {(env?.auroraAddons?.length ?? 0) > 0 ? (
+                          <div className="env-rule-row small" style={{ flexWrap: 'wrap', gap: '8px' }}>
+                            <span>{t('settings.engines.addonsLabel')}</span>
+                            <div className="ue-addon-chips">
+                              {env!.auroraAddons!.map((addon) => (
+                                <span
+                                  key={addon.key}
+                                  className={`chip${addon.enabled ? ' ok' : ''}`}
+                                >
+                                  {addon.label}: {addon.enabled ? t('settings.engines.addonOn') : t('settings.engines.addonOff')}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                        ) : null}
+                        {csnAddon && !csnAddon.enabled ? (
+                          <div className="env-extra-warn small">
+                            <Icon name="info" size={13} />
+                            <span>{t('settings.engines.addonCensorshipWarn')}</span>
+                          </div>
+                        ) : null}
+                        {(env?.conflictingWin64Files?.length ?? 0) > 0 ? (
+                          <div className="env-extra-warn small">
+                            <Icon name="info" size={13} />
+                            <span>
+                              {t('settings.engines.win64ConflictWarn', {
+                                files: env!.conflictingWin64Files!.join(', ')
+                              })}
+                            </span>
+                          </div>
+                        ) : null}
+                      </>
+                    ) : null}
+                  </div>
+                )
+              })}
+            </div>
+          </section>
+
+          <section className="settings-card">
+            <div className="settings-card-head">
+              <div className="settings-card-icon" style={{ background: 'rgba(56, 189, 248, 0.12)', color: '#38bdf8', borderColor: 'rgba(56, 189, 248, 0.25)' }}>
+                <Icon name="info" size={18} />
+              </div>
+              <div>
+                <h3>{t('settings.engines.ueBehaviorTitle')}</h3>
+              </div>
+            </div>
+            <ul className="ue-behavior-list">
+              <li>{t('settings.engines.ueBehaviorBullet1')}</li>
+              <li>{t('settings.engines.ueBehaviorBullet2')}</li>
+              <li>{t('settings.engines.ueBehaviorBullet3')}</li>
+            </ul>
+          </section>
+        </>
+      ) : null}
+
+      {tab === 'engines' && engineSubTab === 'xxmi' ? (
+        <>
+          <section className="settings-card">
+          <div className="settings-card-head" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+            <div className="row" style={{ gap: '12px', alignItems: 'center', minWidth: 0 }}>
+              <div className="settings-card-icon" style={{ background: 'rgba(56, 189, 248, 0.12)', color: '#38bdf8', borderColor: 'rgba(56, 189, 248, 0.25)' }}>
+                <Icon name="layers" size={18} />
+              </div>
+              <div>
+                <h3>{t('settings.environment.title')}</h3>
+              </div>
+            </div>
+            <div className="row" style={{ gap: '8px', alignItems: 'center', flexShrink: 0 }}>
+              <button
+                type="button"
+                className="btn ghost small-btn"
+                onClick={() => void refreshEnvironment()}
+                disabled={envChecking}
+              >
+                <Icon name="refresh" size={14} />
+                {envChecking ? t('settings.environment.checking') : t('settings.environment.recheck')}
+              </button>
+              <span
+                className={`chip env-status-pill${xxmiReady ? ' ok' : ''}`}
+                title={xxmiReadyPath || t('settings.environment.notConfigured')}
+              >
+                {xxmiReady ? t('settings.engines.statusReady') : t('settings.environment.notConfigured')}
+              </span>
+            </div>
+          </div>
+
+          {hasReloadMismatch ? (
+            <div className="env-extra-warn small" style={{ marginBottom: '14px' }}>
+              <Icon name="info" size={14} />
+              <span>
+                {t('settings.environment.reloadMismatchBanner', { summary: reloadMismatchSummary })}
+              </span>
+            </div>
+          ) : null}
+
+          <div className="env-game-list">
+            {xxmiGames.length === 0 ? (
+              <div className="muted small">{t('settings.engines.noXxmiGames')}</div>
+            ) : xxmiGames.map((game) => {
+              const loaderLabel = getEffectiveLoaderLabel(game, 'xxmi')
+              const env = envResults.find(
+                (item) => item.gameId === game.id && (!item.engine || item.engine === 'xxmi')
+              )
+              const configured = Boolean(env?.modsPath?.trim())
+              const supported = configured || game.id === 'endfield'
+              const excludeActive = env?.status === 'ok'
+              const hasIniFile = env?.status === 'ok' || env?.status === 'missing-line'
+              const cacheEnabled = env?.shaderCache?.enabledInIni === true
+              return (
+                <div className={`env-game-card${supported ? '' : ' pending'}`} key={`${game.id}-xxmi`}>
+                  <div className="env-game-head">
+                    <span className="dot" style={{ background: game.accent }} />
+                    <strong>{getLocaleGameName(game, effectiveLocale)}</strong>
+                    <span className="muted">{loaderLabel}</span>
+                    {supported && env?.root ? (
+                      <button
+                        type="button"
+                        className="env-root-pill is-clickable"
+                        title={t('settings.environment.openRootTooltip', {
+                          loader: loaderLabel,
+                          path: env.root
+                        })}
+                        onClick={() => void window.moddeck.openEnvironmentFolder(game.id, 'xxmi')}
+                      >
+                        <Icon name="folder" size={12} />
+                        <span>
+                          {t('settings.environment.rootDirLabel')}
+                          {env.root}
+                        </span>
+                      </button>
+                    ) : (
+                      <span className="chip">{t('settings.environment.notConfigured')}</span>
+                    )}
+                  </div>
+                  {supported ? (
+                    <>
+                      <div className={`env-rule-row small ${excludeActive ? 'is-ok' : 'is-warn'}`}>
+                        <div className="row" style={{ gap: '8px', alignItems: 'center', minWidth: 0 }}>
+                          <code>exclude_recursive = DISABLED*</code>
+                          <span className={`chip${excludeActive ? ' ok' : ''}`}>
+                            {excludeActive
+                              ? t('settings.environment.ruleActive')
+                              : env?.status === 'missing-file'
+                                ? t('settings.environment.statusMissingFile')
+                                : t('settings.environment.ruleMissing')}
+                          </span>
+                        </div>
+                        {hasIniFile ? (
+                          <button
+                            type="button"
+                            className="btn ghost tiny-btn"
+                            disabled={togglingExcludeGameId === game.id}
+                            onClick={() =>
+                              void handleSetExcludeDisabledRule(game.id, !excludeActive)
+                            }
+                          >
+                            <Icon name="sliders" size={12} />
+                            {togglingExcludeGameId === game.id
+                              ? t('common.processing')
+                              : excludeActive
+                                ? t('settings.environment.disableExcludeRule')
+                                : t('settings.environment.enableExcludeRule')}
+                          </button>
+                        ) : null}
+                      </div>
+
+                      {env?.shaderCache ? (
+                        <div className={`env-rule-row small ${cacheEnabled ? 'is-ok' : 'is-warn'}`}>
+                          <span>
+                            {t('settings.environment.shaderCacheLabel')}:{' '}
+                            {env.shaderCache.fileCount} ({formatBytes(env.shaderCache.totalBytes)})
+                            {env.shaderCache.enabledInIni !== null
+                              ? ` · cache_shaders=${env.shaderCache.enabledInIni ? '1' : '0'}`
+                              : ''}
+                          </span>
+                          <div className="row" style={{ gap: '6px' }}>
+                            {hasIniFile ? (
+                              <button
+                                type="button"
+                                className="btn ghost tiny-btn"
+                                disabled={togglingCacheGameId === game.id}
+                                title={t('settings.environment.cacheShadersWarnTitle')}
+                                onClick={() =>
+                                  void handleSetCacheShaders(game.id, !cacheEnabled)
+                                }
+                              >
+                                <Icon name="sliders" size={12} />
+                                {togglingCacheGameId === game.id
+                                  ? t('common.processing')
+                                  : cacheEnabled
+                                    ? t('settings.environment.disableCacheShaders')
+                                    : t('settings.environment.enableCacheShaders')}
+                              </button>
+                            ) : null}
+                            {env.shaderCache.fileCount > 0 ? (
+                              <button
+                                type="button"
+                                className="btn ghost tiny-btn"
+                                disabled={clearingCacheGameId === game.id}
+                                onClick={() => void handleClearShaderCache(game.id)}
+                              >
+                                <Icon name="trash" size={12} />
+                                {clearingCacheGameId === game.id
+                                  ? t('common.processing')
+                                  : t('settings.environment.clearShaderCache')}
+                              </button>
+                            ) : null}
+                          </div>
+                        </div>
+                      ) : null}
+                      {hasIniFile ? (
+                        <>
+                          <div className={`env-rule-row small ${hasReloadMismatch ? 'is-warn' : 'is-ok'}`}>
+                            <div className="row" style={{ gap: '8px', alignItems: 'center', minWidth: 0 }}>
+                              <span>{t('settings.environment.reloadConfigLabel')}:</span>
+                              <code>{env?.reloadConfigKey || t('settings.environment.reloadConfigDefault')}</code>
+                            </div>
+                            <span className={`chip${hasReloadMismatch ? '' : ' ok'}`}>
+                              {env?.reloadConfigDisplay || 'F10'}
+                            </span>
+                          </div>
+                          <div className="env-rule-row small">
+                            <span style={{ whiteSpace: 'nowrap' }}>
+                              {t('settings.environment.autoSaveIntervalLabel')}
+                            </span>
+                            <div className="row" style={{ gap: '6px', flexWrap: 'nowrap' }}>
+                              <select
+                                className="select env-interval-select"
+                                value={env?.autoSaveInterval ?? 60}
+                                disabled={savingIntervalGameId === game.id || syncingIntervalAll}
+                                onChange={(event) =>
+                                  void handleSetAutoSaveInterval(game.id, Number(event.target.value))
+                                }
+                              >
+                                <option value={10}>{t('settings.general.autoSaveIntervalOpt10')}</option>
+                                <option value={30}>{t('settings.general.autoSaveIntervalOpt30')}</option>
+                                <option value={60}>{t('settings.general.autoSaveIntervalOpt60')}</option>
+                                <option value={-1}>{t('settings.general.autoSaveIntervalOptDisabled')}</option>
+                              </select>
+                                <button
+                                  type="button"
+                                  className="btn ghost tiny-btn"
+                                  disabled={
+                                    syncingIntervalAll ||
+                                    savingIntervalGameId === game.id ||
+                                    iniConfiguredCount < 2
+                                  }
+                                  title={
+                                    iniConfiguredCount < 2
+                                      ? t('settings.environment.syncAllSingleGameTip')
+                                      : undefined
+                                  }
+                                  onClick={() =>
+                                    void handleSyncAutoSaveIntervalAll(env?.autoSaveInterval ?? 60)
+                                  }
+                                >
+                                  <Icon name="refresh" size={12} />
+                                  {syncingIntervalAll
+                                    ? t('common.processing')
+                                    : t('settings.environment.syncAllGames')}
+                                </button>
+                            </div>
+                          </div>
+                        </>
+                      ) : null}
+                      {env?.shaderFixes && env.shaderFixes.fileCount > 0 ? (
+                        <div className="env-extra-warn small">
+                          <Icon name="info" size={13} />
+                          <span>
+                            {t('settings.environment.shaderFixesWarn', {
+                              count: env.shaderFixes.fileCount,
+                              samples: env.shaderFixes.sampleFiles.join(', ')
+                            })}
+                          </span>
+                        </div>
+                      ) : null}
+                    </>
+                  ) : null}
+                </div>
+              )
+            })}
+          </div>
+        </section>
+
+        </>
+      ) : null}
+
+      {tab === 'engines' && engineSubTab === 'xxmi' ? (
           <section className="settings-card">
             <div className="settings-card-head">
               <div
@@ -893,8 +1759,7 @@ export function SettingsView({
                 <Icon name="refresh" size={18} />
               </div>
               <div>
-                <h3>{t('settings.general.behaviorTitle')}</h3>
-                <p className="muted">{t('settings.general.behaviorDesc')}</p>
+                <h3>{t('settings.engines.xxmiPolicyTitle')}</h3>
               </div>
             </div>
 
@@ -919,14 +1784,7 @@ export function SettingsView({
                 >
                   {t('settings.general.testReload')}
                 </button>
-                <button
-                  type="button"
-                  className="btn ghost"
-                  onClick={() => setTab('environment')}
-                >
-                  <Icon name="box" size={14} />
-                  {t('settings.advanced.openEnvironmentTab')}
-                </button>
+
               </div>
               {hasReloadMismatch ? (
                 <div className="env-extra-warn small" style={{ marginTop: '10px' }}>
@@ -1172,537 +2030,6 @@ export function SettingsView({
               )}
             </div>
           </section>
-
-        </>
-      ) : null}
-
-
-      {tab === 'games' ? (
-        <section className="settings-card">
-          <div className="settings-card-head">
-            <div className="settings-card-icon" style={{ background: 'rgba(52, 211, 153, 0.12)', color: '#34d399', borderColor: 'rgba(52, 211, 153, 0.25)' }}>
-              <Icon name="folder" size={18} />
-            </div>
-            <div>
-              <h3>{t('settings.games.title')}</h3>
-              <p className="muted">{t('settings.games.desc')}</p>
-            </div>
-          </div>
-
-          <label className="check-row-card" style={{ marginBottom: '16px' }}>
-            <input
-              type="checkbox"
-              checked={draft.onlyShowConfiguredGames ?? false}
-              onChange={async (event) => {
-                const checked = event.target.checked
-                setDraft((prev) => ({ ...prev, onlyShowConfiguredGames: checked }))
-                await persistPatch({ onlyShowConfiguredGames: checked })
-              }}
-            />
-            <div>
-              <div style={{ fontWeight: 600, color: '#f1f5f9' }}>{t('settings.games.onlyShowConfiguredLabel')}</div>
-              <div className="muted small" style={{ marginTop: '2px' }}>
-                {t('settings.games.onlyShowConfiguredDesc')}
-              </div>
-            </div>
-          </label>
-
-          <div className="setting-group-box" style={{ marginBottom: '16px' }}>
-            <div className="setting-group-header">
-              <span className="setting-group-title">{t('settings.games.xxmiRootLabel')}</span>
-              <span className="setting-group-hint">{t('settings.games.xxmiRootHint')}</span>
-            </div>
-            <div className="field-row" style={{ gap: '8px' }}>
-              <input
-                className="input"
-                value={draft.xxmiRoot ?? ''}
-                placeholder={t('settings.games.xxmiRootPlaceholder')}
-                onChange={(event) => updateXxmiRoot(event.target.value, true)}
-              />
-              <button
-                type="button"
-                className="icon-btn"
-                title={t('settings.games.pickFolderTooltip')}
-                onClick={() => void handlePickXxmiRoot()}
-              >
-                <Icon name="folder" size={17} />
-              </button>
-              <button
-                type="button"
-                className="btn ghost small-btn"
-                style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
-                disabled={autoDetecting}
-                onClick={() => void handleAutoDetectPaths()}
-              >
-                <Icon name="refresh" size={14} />
-                {autoDetecting ? t('settings.games.autoDetecting') : t('settings.games.autoDetectBtn')}
-              </button>
-            </div>
-          </div>
-
-          <div className="row" style={{ marginBottom: '14px', justifyContent: 'space-between', alignItems: 'center' }}>
-            <span style={{ fontWeight: 600, fontSize: '13px', color: '#94a3b8' }}>{t('sidebar.games')} ({games.length})</span>
-            {onAddCustomGame ? (
-              <button
-                type="button"
-                className="btn ghost small-btn"
-                onClick={onAddCustomGame}
-              >
-                <Icon name="plus" size={14} />
-                {t('settings.games.addGameBtn')}
-              </button>
-            ) : null}
-          </div>
-
-          <div className="game-settings">
-            {games.map((game) => {
-              const value = draft.games[game.id]
-              const isHidden = (draft.hiddenGameIds ?? []).includes(game.id)
-              return (
-                <div className="game-setting" key={game.id}>
-                  <div className="game-setting-head">
-                    <span className="dot" style={{ background: game.accent }} />
-                    <strong>{getLocaleGameName(game, effectiveLocale)}</strong>
-                    {game.isCustom ? (
-                      <span className="game-badge-custom" title={t('customGame.customBadge')}>
-                        {t('customGame.customTag')}
-                      </span>
-                    ) : null}
-                    <span className="muted">({game.loader})</span>
-
-                    <div className="grow" />
-
-                    <button
-                      type="button"
-                      className="icon-btn"
-                      style={isHidden ? { opacity: 0.5 } : undefined}
-                      title={isHidden ? t('settings.games.showInSidebar') : t('settings.games.hideInSidebar')}
-                      onClick={async () => {
-                        const currentHidden = draft.hiddenGameIds ?? []
-                        const nextHidden = isHidden
-                          ? currentHidden.filter((id) => id !== game.id)
-                          : [...currentHidden, game.id]
-                        setDraft((prev) => ({ ...prev, hiddenGameIds: nextHidden }))
-                        await window.moddeck.toggleGameVisibility(game.id)
-                      }}
-                    >
-                      <Icon name={isHidden ? 'eyeOff' : 'eye'} size={15} />
-                    </button>
-
-                    {game.isCustom && onEditCustomGame ? (
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        title={t('settings.games.editCustomGame')}
-                        onClick={() => onEditCustomGame(game)}
-                      >
-                        <Icon name="edit" size={14} />
-                      </button>
-                    ) : null}
-
-                    {game.isCustom && onDeleteCustomGame ? (
-                      <button
-                        type="button"
-                        className="icon-btn danger-hover"
-                        title={t('settings.games.deleteCustomGame')}
-                        onClick={async () => {
-                          const confirmed = window.confirm(
-                            t('customGame.confirmDelete', { name: game.name })
-                          )
-                          if (!confirmed) return
-                          try {
-                            await onDeleteCustomGame(game.id)
-                          } catch (err) {
-                            onNotify(errorMessage(err), 'err')
-                          }
-                        }}
-                      >
-                        <Icon name="trash" size={14} />
-                      </button>
-                    ) : null}
-                  </div>
-
-                  <label className="field">
-                    <span>{t('settings.games.modsPathLabel', { loader: game.loader })}</span>
-                    <div className="field-row">
-                      <input
-                        className="input"
-                        value={value?.modsPath ?? ''}
-                        placeholder={t('settings.games.modsPlaceholder', { loader: game.loader })}
-                        onChange={(event) =>
-                          updateGame(game.id, { modsPath: event.target.value }, true)
-                        }
-                      />
-                      <button
-                        className="icon-btn"
-                        title={t('settings.games.pickFolderTooltip')}
-                        onClick={() =>
-                          pickInto(game.id, 'modsPath', () => window.moddeck.pickModsFolder())
-                        }
-                      >
-                        <Icon name="folder" size={17} />
-                      </button>
-                    </div>
-                  </label>
-
-                  <label className="field">
-                    <span>{t('settings.games.gamePathLabel')}</span>
-                    <div className="field-row">
-                      <input
-                        className="input"
-                        value={value?.gamePath ?? ''}
-                        placeholder={t('settings.games.gamePathPlaceholder', { exe: game.exeHint || 'Game.exe' })}
-                        onChange={(event) =>
-                          updateGame(game.id, { gamePath: event.target.value }, true)
-                        }
-                      />
-                      <button
-                        className="icon-btn"
-                        title={t('settings.games.pickGameTooltip')}
-                        onClick={() =>
-                          pickInto(game.id, 'gamePath', () => window.moddeck.pickGameExe())
-                        }
-                      >
-                        <Icon name="folder" size={17} />
-                      </button>
-                    </div>
-                  </label>
-
-                  <label className="field">
-                    <span>{t('settings.games.launchArgsLabel')}</span>
-                    <input
-                      className="input"
-                      value={value?.launchArgs ?? ''}
-                      placeholder={t('settings.games.argsPlaceholder')}
-                      onChange={(event) =>
-                        updateGame(game.id, { launchArgs: event.target.value }, true)
-                      }
-                    />
-                  </label>
-                </div>
-              )
-            })}
-          </div>
-        </section>
-      ) : null}
-
-      {tab === 'environment' ? (
-        <>
-          <section className="settings-card">
-          <div className="settings-card-head">
-            <div className="settings-card-icon" style={{ background: 'rgba(56, 189, 248, 0.12)', color: '#38bdf8', borderColor: 'rgba(56, 189, 248, 0.25)' }}>
-              <Icon name="box" size={18} />
-            </div>
-            <div>
-              <h3>{t('settings.environment.title')}</h3>
-              <p className="muted">{t('settings.environment.desc')}</p>
-            </div>
-          </div>
-
-          <label className="check-row-card" style={{ marginBottom: '14px' }}>
-            <input
-              type="checkbox"
-              checked={draft.ui.envCheckEnabled}
-              onChange={(event) => {
-                updateUi({ envCheckEnabled: event.target.checked })
-                if (event.target.checked) void refreshEnvironment()
-              }}
-            />
-            <div>
-              <div style={{ fontWeight: 600, color: '#f1f5f9' }}>{t('settings.environment.checkStartup')}</div>
-              <div className="muted small" style={{ marginTop: '2px' }}>
-                {t('settings.environment.checkStartupDesc')}
-              </div>
-            </div>
-          </label>
-          <div className="row" style={{ marginBottom: '14px' }}>
-            <button
-              className="btn ghost small-btn"
-              onClick={() => void refreshEnvironment()}
-              disabled={envChecking}
-            >
-              <Icon name="refresh" size={14} />
-              {envChecking ? t('settings.environment.checking') : t('settings.environment.recheck')}
-            </button>
-            {draft.ui.envCheckNeverPrompt ? (
-              <button
-                className="btn ghost small-btn"
-                onClick={() => updateUi({ envCheckNeverPrompt: false })}
-              >
-                {t('settings.environment.restorePrompt')}
-              </button>
-            ) : null}
-          </div>
-
-          {hasReloadMismatch ? (
-            <div className="env-extra-warn small" style={{ marginBottom: '14px' }}>
-              <Icon name="info" size={14} />
-              <span>
-                {t('settings.environment.reloadMismatchBanner', { summary: reloadMismatchSummary })}
-              </span>
-            </div>
-          ) : null}
-
-          <div className="env-game-list">
-            {games.map((game) => {
-              const configured = Boolean(draft.games[game.id]?.modsPath?.trim())
-              const supported = configured || game.id === 'endfield'
-              const env = envResults.find((item) => item.gameId === game.id)
-              const excludeActive = env?.status === 'ok'
-              const hasIniFile = env?.status === 'ok' || env?.status === 'missing-line'
-              const cacheEnabled = env?.shaderCache?.enabledInIni === true
-              return (
-                <div className={`env-game-card${supported ? '' : ' pending'}`} key={game.id}>
-                  <div className="env-game-head">
-                    <span className="dot" style={{ background: game.accent }} />
-                    <strong>{getLocaleGameName(game, effectiveLocale)}</strong>
-                    <span className="muted">{game.loader}</span>
-                    {supported && env?.root ? (
-                      <button
-                        type="button"
-                        className="env-root-pill is-clickable"
-                        title={t('settings.environment.openRootTooltip', {
-                          loader: game.loader,
-                          path: env.root
-                        })}
-                        onClick={() => void window.moddeck.openEnvironmentFolder(game.id)}
-                      >
-                        <Icon name="folder" size={12} />
-                        <span>
-                          {t('settings.environment.rootDirLabel')}
-                          {env.root}
-                        </span>
-                      </button>
-                    ) : (
-                      <span className="chip">{t('settings.environment.notConfigured')}</span>
-                    )}
-                  </div>
-                  {supported ? (
-                    <>
-                      <div className={`env-rule-row small ${excludeActive ? 'is-ok' : 'is-warn'}`}>
-                        <div className="row" style={{ gap: '8px', alignItems: 'center', minWidth: 0 }}>
-                          <code>exclude_recursive = DISABLED*</code>
-                          <span className={`chip${excludeActive ? ' ok' : ''}`}>
-                            {excludeActive
-                              ? t('settings.environment.ruleActive')
-                              : env?.status === 'missing-file'
-                                ? t('settings.environment.statusMissingFile')
-                                : t('settings.environment.ruleMissing')}
-                          </span>
-                        </div>
-                        {hasIniFile ? (
-                          <button
-                            type="button"
-                            className="btn ghost tiny-btn"
-                            disabled={togglingExcludeGameId === game.id}
-                            onClick={() =>
-                              void handleSetExcludeDisabledRule(game.id, !excludeActive)
-                            }
-                          >
-                            <Icon name="sliders" size={12} />
-                            {togglingExcludeGameId === game.id
-                              ? t('common.processing')
-                              : excludeActive
-                                ? t('settings.environment.disableExcludeRule')
-                                : t('settings.environment.enableExcludeRule')}
-                          </button>
-                        ) : null}
-                      </div>
-
-                      {env?.shaderCache ? (
-                        <div className={`env-rule-row small ${cacheEnabled ? 'is-ok' : 'is-warn'}`}>
-                          <span>
-                            {t('settings.environment.shaderCacheLabel')}:{' '}
-                            {env.shaderCache.fileCount} ({formatBytes(env.shaderCache.totalBytes)})
-                            {env.shaderCache.enabledInIni !== null
-                              ? ` · cache_shaders=${env.shaderCache.enabledInIni ? '1' : '0'}`
-                              : ''}
-                          </span>
-                          <div className="row" style={{ gap: '6px' }}>
-                            {hasIniFile ? (
-                              <button
-                                type="button"
-                                className="btn ghost tiny-btn"
-                                disabled={togglingCacheGameId === game.id}
-                                title={t('settings.environment.cacheShadersWarnTitle')}
-                                onClick={() =>
-                                  void handleSetCacheShaders(game.id, !cacheEnabled)
-                                }
-                              >
-                                <Icon name="sliders" size={12} />
-                                {togglingCacheGameId === game.id
-                                  ? t('common.processing')
-                                  : cacheEnabled
-                                    ? t('settings.environment.disableCacheShaders')
-                                    : t('settings.environment.enableCacheShaders')}
-                              </button>
-                            ) : null}
-                            {env.shaderCache.fileCount > 0 ? (
-                              <button
-                                type="button"
-                                className="btn ghost tiny-btn"
-                                disabled={clearingCacheGameId === game.id}
-                                onClick={() => void handleClearShaderCache(game.id)}
-                              >
-                                <Icon name="trash" size={12} />
-                                {clearingCacheGameId === game.id
-                                  ? t('common.processing')
-                                  : t('settings.environment.clearShaderCache')}
-                              </button>
-                            ) : null}
-                          </div>
-                        </div>
-                      ) : null}
-                      {hasIniFile ? (
-                        <>
-                          <div className={`env-rule-row small ${hasReloadMismatch ? 'is-warn' : 'is-ok'}`}>
-                            <div className="row" style={{ gap: '8px', alignItems: 'center', minWidth: 0 }}>
-                              <span>{t('settings.environment.reloadConfigLabel')}:</span>
-                              <code>{env?.reloadConfigKey || t('settings.environment.reloadConfigDefault')}</code>
-                            </div>
-                            <span className={`chip${hasReloadMismatch ? '' : ' ok'}`}>
-                              {env?.reloadConfigDisplay || 'F10'}
-                            </span>
-                          </div>
-                          <div className="env-rule-row small">
-                            <span style={{ whiteSpace: 'nowrap' }}>
-                              {t('settings.environment.autoSaveIntervalLabel')}
-                            </span>
-                            <div className="row" style={{ gap: '6px', flexWrap: 'nowrap' }}>
-                              <select
-                                className="select env-interval-select"
-                                value={env?.autoSaveInterval ?? 60}
-                                disabled={savingIntervalGameId === game.id || syncingIntervalAll}
-                                onChange={(event) =>
-                                  void handleSetAutoSaveInterval(game.id, Number(event.target.value))
-                                }
-                              >
-                                <option value={10}>{t('settings.general.autoSaveIntervalOpt10')}</option>
-                                <option value={30}>{t('settings.general.autoSaveIntervalOpt30')}</option>
-                                <option value={60}>{t('settings.general.autoSaveIntervalOpt60')}</option>
-                                <option value={-1}>{t('settings.general.autoSaveIntervalOptDisabled')}</option>
-                              </select>
-                                <button
-                                  type="button"
-                                  className="btn ghost tiny-btn"
-                                  disabled={
-                                    syncingIntervalAll ||
-                                    savingIntervalGameId === game.id ||
-                                    iniConfiguredCount < 2
-                                  }
-                                  title={
-                                    iniConfiguredCount < 2
-                                      ? t('settings.environment.syncAllSingleGameTip')
-                                      : undefined
-                                  }
-                                  onClick={() =>
-                                    void handleSyncAutoSaveIntervalAll(env?.autoSaveInterval ?? 60)
-                                  }
-                                >
-                                  <Icon name="refresh" size={12} />
-                                  {syncingIntervalAll
-                                    ? t('common.processing')
-                                    : t('settings.environment.syncAllGames')}
-                                </button>
-                            </div>
-                          </div>
-                        </>
-                      ) : null}
-                      {env?.shaderFixes && env.shaderFixes.fileCount > 0 ? (
-                        <div className="env-extra-warn small">
-                          <Icon name="info" size={13} />
-                          <span>
-                            {t('settings.environment.shaderFixesWarn', {
-                              count: env.shaderFixes.fileCount,
-                              samples: env.shaderFixes.sampleFiles.join(', ')
-                            })}
-                          </span>
-                        </div>
-                      ) : null}
-                    </>
-                  ) : (
-                    <p className="muted small">
-                      {t('settings.environment.pendingUnconfiguredDesc')}
-                    </p>
-                  )}
-                </div>
-              )
-            })}
-          </div>
-        </section>
-
-        <section className="settings-card">
-          <div className="settings-card-head">
-            <div
-              className="settings-card-icon"
-              style={{
-                background: 'rgba(168, 85, 247, 0.12)',
-                color: '#c084fc',
-                borderColor: 'rgba(168, 85, 247, 0.25)'
-              }}
-            >
-              <Icon name="filter" size={18} />
-            </div>
-            <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                <h3 style={{ margin: 0 }}>{t('settings.environment.sandboxIgnoreTitle')}</h3>
-                <span className="tag ok">{t('settings.environment.sandboxIgnoreBadge')}</span>
-              </div>
-              <p className="muted">{t('settings.environment.sandboxIgnoreDesc')}</p>
-            </div>
-          </div>
-          <div className="muted small" style={{ marginBottom: '10px' }}>
-            <code>{t('settings.environment.sandboxIgnoreBuiltIn')}</code>
-          </div>
-          <div className="field-row" style={{ gap: '8px' }}>
-            <input
-              className="input"
-              value={newIgnoredModDir}
-              placeholder={t('settings.environment.sandboxIgnorePlaceholder')}
-              onChange={(e) => setNewIgnoredModDir(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault()
-                  addIgnoredModDirFromInput()
-                }
-              }}
-            />
-            <button
-              type="button"
-              className="btn ghost small-btn"
-              style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
-              onClick={() => addIgnoredModDirFromInput()}
-            >
-              <Icon name="plus" size={14} />
-              {t('settings.environment.sandboxIgnoreAdd')}
-            </button>
-          </div>
-          {(draft.ui.ignoredModDirs ?? []).length === 0 ? (
-            <div className="muted small" style={{ marginTop: '8px' }}>
-              {t('settings.environment.sandboxIgnoreEmpty')}
-            </div>
-          ) : (
-            <div className="ignore-rules-chips">
-              {(draft.ui.ignoredModDirs ?? []).map((dirName) => (
-                <span key={dirName} className="ignore-rule-chip">
-                  <code>{dirName}</code>
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    aria-label={`Remove ${dirName}`}
-                    onClick={() => {
-                      const next = (draft.ui.ignoredModDirs ?? []).filter((d) => d !== dirName)
-                      updateUi({ ignoredModDirs: next })
-                    }}
-                  >
-                    <Icon name="close" size={11} />
-                  </button>
-                </span>
-              ))}
-            </div>
-          )}
-        </section>
-        </>
       ) : null}
 
       {tab === 'import' ? (
@@ -1714,7 +2041,6 @@ export function SettingsView({
               </div>
               <div>
                 <h3>{t('settings.import.title')}</h3>
-                <p className="muted">{t('settings.import.desc')}</p>
               </div>
             </div>
             <div className="setting-group-box">
@@ -1762,7 +2088,6 @@ export function SettingsView({
               </div>
               <div>
                 <h3>{t('settings.import.rosterTitle')}</h3>
-                <p className="muted">{t('settings.import.rosterDesc')}</p>
               </div>
             </div>
             <div className="setting-group-box">
@@ -1837,6 +2162,78 @@ export function SettingsView({
               ) : null}
             </div>
           </section>
+
+          <section className="settings-card">
+            <div className="settings-card-head">
+              <div
+                className="settings-card-icon"
+                style={{
+                  background: 'rgba(168, 85, 247, 0.12)',
+                  color: '#c084fc',
+                  borderColor: 'rgba(168, 85, 247, 0.25)'
+                }}
+              >
+                <Icon name="filter" size={18} />
+              </div>
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  <h3 style={{ margin: 0 }}>{t('settings.environment.sandboxIgnoreTitle')}</h3>
+                  <span className="tag ok">{t('settings.environment.sandboxIgnoreBadge')}</span>
+                </div>
+
+              </div>
+            </div>
+            <div className="muted small" style={{ marginBottom: '10px' }}>
+              <code>{t('settings.environment.sandboxIgnoreBuiltIn')}</code>
+            </div>
+            <div className="field-row" style={{ gap: '8px' }}>
+              <input
+                className="input"
+                value={newIgnoredModDir}
+                placeholder={t('settings.environment.sandboxIgnorePlaceholder')}
+                onChange={(e) => setNewIgnoredModDir(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    addIgnoredModDirFromInput()
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="btn ghost small-btn"
+                style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+                onClick={() => addIgnoredModDirFromInput()}
+              >
+                <Icon name="plus" size={14} />
+                {t('settings.environment.sandboxIgnoreAdd')}
+              </button>
+            </div>
+            {(draft.ui.ignoredModDirs ?? []).length === 0 ? (
+              <div className="muted small" style={{ marginTop: '8px' }}>
+                {t('settings.environment.sandboxIgnoreEmpty')}
+              </div>
+            ) : (
+              <div className="ignore-rules-chips">
+                {(draft.ui.ignoredModDirs ?? []).map((dirName) => (
+                  <span key={dirName} className="ignore-rule-chip">
+                    <code>{dirName}</code>
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label={`Remove ${dirName}`}
+                      onClick={() => {
+                        const next = (draft.ui.ignoredModDirs ?? []).filter((d) => d !== dirName)
+                        updateUi({ ignoredModDirs: next })
+                      }}
+                    >
+                      <Icon name="close" size={11} />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+          </section>
         </>
       ) : null}
 
@@ -1856,7 +2253,6 @@ export function SettingsView({
               </div>
               <div style={{ flex: 1 }}>
                 <h3>{t('settings.storage.overviewTitle')}</h3>
-                <p className="muted">{t('settings.storage.overviewDesc')}</p>
               </div>
               <div className="row">
                 <button
@@ -1918,7 +2314,6 @@ export function SettingsView({
               </div>
               <div>
                 <h3>{t('settings.storage.bundleTitle')}</h3>
-                <p className="muted">{t('settings.storage.bundleDesc')}</p>
               </div>
             </div>
 
@@ -1958,7 +2353,6 @@ export function SettingsView({
               </div>
               <div style={{ flex: 1 }}>
                 <h3>{t('settings.storage.legacyTitle')}</h3>
-                <p className="muted">{t('settings.storage.legacyDesc')}</p>
               </div>
               <button
                 type="button"
@@ -2016,7 +2410,6 @@ export function SettingsView({
               </div>
               <div style={{ flex: 1 }}>
                 <h3>{t('settings.storage.backupsTitle')}</h3>
-                <p className="muted">{t('settings.storage.backupsDesc')}</p>
               </div>
               <div className="row" style={{ flexWrap: 'wrap', gap: '6px' }}>
                 <button
@@ -2132,7 +2525,6 @@ export function SettingsView({
               </div>
               <div>
                 <h3>{t('settings.about.title')}</h3>
-                <p className="muted">{t('settings.about.desc')}</p>
               </div>
             </div>
             {info ? (
@@ -2171,7 +2563,6 @@ export function SettingsView({
               </div>
               <div>
                 <h3>{t('settings.about.updateTitle')}</h3>
-                <p className="muted">{t('settings.about.updateDesc')}</p>
               </div>
             </div>
 
@@ -2377,7 +2768,6 @@ export function SettingsView({
               </div>
               <div>
                 <h3>{t('settings.about.storageTitle')}</h3>
-                <p className="muted">{t('settings.about.storageDesc')}</p>
               </div>
             </div>
 
@@ -2424,6 +2814,8 @@ export function SettingsView({
           </section>
         </>
       ) : null}
+        </div>
+      </div>
 
       {bundleInspect?.manifest ? (
         <Modal

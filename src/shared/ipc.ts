@@ -69,6 +69,7 @@ export const IPC = {
   openExternalUrl: 'shell:open-external-url',
   pickModsFolder: 'dialog:mods-folder',
   pickXxmiRoot: 'dialog:xxmi-root',
+  pickAuroraRoot: 'dialog:aurora-root',
   autoDetectPaths: 'settings:auto-detect-paths',
   pickGameExe: 'dialog:game-exe',
   pickLoader: 'dialog:loader',
@@ -192,6 +193,7 @@ export interface ModDeckApi {
   openExternalUrl(url: string): Promise<SimpleResult>
   pickModsFolder(): Promise<string | null>
   pickXxmiRoot(): Promise<AutoDetectPathsResult>
+  pickAuroraRoot(): Promise<AutoDetectPathsResult>
   autoDetectPaths(): Promise<AutoDetectPathsResult>
   pickGameExe(): Promise<string | null>
   pickLoader(): Promise<string | null>
@@ -327,7 +329,7 @@ export interface ModDeckApi {
   overlayOpenManager(): Promise<void>
   toggleOverlay(): Promise<void>
   checkEnvironment(gameId?: GameId): Promise<EnvironmentCheck[]>
-  openEnvironmentFolder(gameId: GameId): Promise<ToggleResult>
+  openEnvironmentFolder(gameId: GameId, engine?: string): Promise<ToggleResult>
   clearShaderCache(gameId: GameId): Promise<ClearShaderCacheResult>
   setCacheShaders(gameId: GameId, enabled: boolean): Promise<ToggleResult>
   setExcludeDisabledRule(gameId: GameId, enabled: boolean): Promise<ToggleResult>

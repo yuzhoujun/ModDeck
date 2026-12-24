@@ -236,15 +236,23 @@ pub fn delete_mods_to_trash(
     if mod_folders.is_empty() {
         return Ok(());
     }
-    let mods_path = settings
-        .games
-        .get(game_id)
-        .map(|g| g.mods_path.trim())
-        .unwrap_or("");
+    let game_def = crate::games::get_game(settings, game_id);
+    let gs = settings.games.get(game_id);
+    let engine = game_def
+        .as_ref()
+        .map(|g| crate::games::effective_game_engine(g, gs))
+        .unwrap_or(crate::models::ENGINE_XXMI);
+    let mods_path = gs.map(|g| g.mods_path.trim()).unwrap_or("");
     if mods_path.is_empty() {
         return Err("Mods directory is not configured".to_string());
     }
-    let char_dir = resolve_character_dir(Path::new(mods_path), character_folder)?;
+    let char_dir = if engine == crate::models::ENGINE_UE_PAK
+        && character_folder == crate::models::VIRTUAL_UNCATEGORIZED_FOLDER
+    {
+        crate::library::resolve_character_base(Path::new(mods_path))
+    } else {
+        resolve_character_dir(Path::new(mods_path), character_folder)?
+    };
 
     let mut targets = Vec::with_capacity(mod_folders.len());
     let mut base_names = HashSet::with_capacity(mod_folders.len());
@@ -1104,6 +1112,15 @@ pub fn import_config_bundle(
                                 .launch_args
                                 .clone()
                                 .or(local_game.launch_args.clone()),
+                            engine: inc_game
+                                .engine
+                                .clone()
+                                .or_else(|| local_game.engine.clone()),
+                            engine_profiles: if inc_game.engine_profiles.is_empty() {
+                                local_game.engine_profiles.clone()
+                            } else {
+                                inc_game.engine_profiles.clone()
+                            },
                         },
                     );
                 } else {

@@ -1,5 +1,8 @@
-use crate::games::builtin_games;
-use crate::models::{GameSettings, ImportSettings, MetadataStore, Settings, UiSettings};
+use crate::games::{builtin_games, effective_game_engine, get_game, normalize_engine};
+use crate::models::{
+    EnginePathConfig, GameSettings, ImportSettings, MetadataStore, Settings, UiSettings,
+    ENGINE_UE_PAK, ENGINE_XXMI,
+};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::fs;
@@ -30,9 +33,10 @@ pub fn default_settings() -> Settings {
         games.insert(g.id, GameSettings::default());
     }
     Settings {
-        schema_version: 1,
+        schema_version: 4,
         active_game_id: "wuthering-waves".into(),
         xxmi_root: Some(String::new()),
+        aurora_root: Some(String::new()),
         games,
         custom_games: Vec::new(),
         hidden_game_ids: Vec::new(),
@@ -46,7 +50,7 @@ pub fn default_settings() -> Settings {
     }
 }
 
-pub fn normalize_mods_path(value: &str) -> String {
+pub fn normalize_mods_path_for_engine(value: &str, engine: &str) -> String {
     let raw = value.trim();
     #[cfg(windows)]
     let normalized = raw.replace('/', "\\");
@@ -58,6 +62,21 @@ pub fn normalize_mods_path(value: &str) -> String {
         return String::new();
     }
     let path = Path::new(trimmed);
+    if normalize_engine(engine) == ENGINE_UE_PAK {
+        if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+            if name.eq_ignore_ascii_case("paks") {
+                let aurora_mods = path.join("AuroraMods");
+                if aurora_mods.is_dir() {
+                    return aurora_mods.to_string_lossy().to_string();
+                }
+                let tilde_mods = path.join("~mods");
+                if tilde_mods.is_dir() {
+                    return tilde_mods.to_string_lossy().to_string();
+                }
+            }
+        }
+        return trimmed.to_string();
+    }
     if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
         if name.eq_ignore_ascii_case("mods") {
             return trimmed.to_string();
@@ -70,30 +89,113 @@ pub fn normalize_mods_path(value: &str) -> String {
     trimmed.to_string()
 }
 
+#[allow(dead_code)]
+pub fn normalize_mods_path(value: &str) -> String {
+    normalize_mods_path_for_engine(value, ENGINE_XXMI)
+}
+
 pub fn load_settings(base_dir: &Path) -> Settings {
     let file_path = base_dir.join(SETTINGS_FILE);
-    let mut settings = match fs::read_to_string(&file_path) {
+    let settings = match fs::read_to_string(&file_path) {
         Ok(raw) => serde_json::from_str::<Settings>(&raw).unwrap_or_else(|_| default_settings()),
         Err(_) => default_settings(),
     };
 
-    for g in builtin_games() {
-        settings.games.entry(g.id).or_default();
+    normalize_settings(settings)
+}
+
+fn snapshot_active_profile(gs: &GameSettings) -> EnginePathConfig {
+    EnginePathConfig {
+        mods_path: gs.mods_path.clone(),
+        game_path: gs.game_path.clone(),
+        loader_path: gs.loader_path.clone(),
+        launch_args: gs.launch_args.clone(),
     }
-    for gs in settings.games.values_mut() {
-        gs.mods_path = normalize_mods_path(&gs.mods_path);
-    }
-    settings
 }
 
 pub fn merge_settings_patch(current: &Settings, patch: &Value) -> Settings {
     let mut base_val = serde_json::to_value(current).unwrap_or(Value::Object(Default::default()));
     deep_merge_json(&mut base_val, patch);
     let mut next = serde_json::from_value::<Settings>(base_val).unwrap_or_else(|_| current.clone());
-    for gs in next.games.values_mut() {
-        gs.mods_path = normalize_mods_path(&gs.mods_path);
+
+    // Handle Mode 1 dual-engine switching without losing per-engine paths.
+    if let Some(games_patch) = patch.get("games").and_then(|v| v.as_object()) {
+        for (game_id, game_patch) in games_patch {
+            let Some(patch_obj) = game_patch.as_object() else {
+                continue;
+            };
+            let Some(raw_new_engine) = patch_obj.get("engine").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let Some(game_def) = get_game(current, game_id) else {
+                continue;
+            };
+            let old_gs = current.games.get(game_id);
+            let old_engine = effective_game_engine(&game_def, old_gs);
+            let new_engine = normalize_engine(raw_new_engine);
+            if old_engine == new_engine {
+                continue;
+            }
+            if !game_def.supported_engines.is_empty()
+                && !game_def
+                    .supported_engines
+                    .iter()
+                    .any(|e| normalize_engine(e) == new_engine)
+            {
+                continue;
+            }
+
+            if let Some(next_gs) = next.games.get_mut(game_id) {
+                if let Some(prev) = old_gs {
+                    next_gs
+                        .engine_profiles
+                        .insert(old_engine.to_string(), snapshot_active_profile(prev));
+                }
+
+                let restored = next_gs
+                    .engine_profiles
+                    .get(new_engine)
+                    .cloned()
+                    .unwrap_or_default();
+                let explicit_mods = patch_obj
+                    .get("modsPath")
+                    .and_then(|v| v.as_str())
+                    .map(|v| Some(v) != old_gs.map(|g| g.mods_path.as_str()))
+                    .unwrap_or(false);
+                let explicit_game = patch_obj
+                    .get("gamePath")
+                    .map(|v| v.as_str() != old_gs.and_then(|g| g.game_path.as_deref()))
+                    .unwrap_or(false);
+                let explicit_loader = patch_obj
+                    .get("loaderPath")
+                    .map(|v| v.as_str() != old_gs.and_then(|g| g.loader_path.as_deref()))
+                    .unwrap_or(false);
+                let explicit_args = patch_obj
+                    .get("launchArgs")
+                    .map(|v| v.as_str() != old_gs.and_then(|g| g.launch_args.as_deref()))
+                    .unwrap_or(false);
+
+                if !explicit_mods {
+                    next_gs.mods_path = restored.mods_path;
+                }
+                if !explicit_game {
+                    next_gs.game_path = restored.game_path;
+                }
+                if !explicit_loader {
+                    next_gs.loader_path = restored.loader_path;
+                }
+                if !explicit_args {
+                    next_gs.launch_args = restored.launch_args;
+                }
+                next_gs.engine = Some(new_engine.to_string());
+                next_gs
+                    .engine_profiles
+                    .insert(new_engine.to_string(), snapshot_active_profile(next_gs));
+            }
+        }
     }
-    next
+
+    normalize_settings(next)
 }
 
 fn deep_merge_json(target: &mut Value, patch: &Value) {
@@ -143,9 +245,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Normalizes settings fields, game entries, custom games, recent mods, and inferred `xxmiRoot`.
 pub fn normalize_settings(mut settings: Settings) -> Settings {
-    if settings.schema_version == 0 {
-        settings.schema_version = 1;
-    }
+    let was_legacy_schema = settings.schema_version < 4;
+    settings.schema_version = 4;
 
     // Deduplicate custom games and disallow colliding built-in IDs.
     let mut seen_custom = HashSet::new();
@@ -157,6 +258,7 @@ pub fn normalize_settings(mut settings: Settings) -> Settings {
         }
         g.id = id;
         g.is_custom = Some(true);
+        g.supported_engines = vec![ENGINE_XXMI.to_string(), ENGINE_UE_PAK.to_string()];
         clean_custom.push(g);
     }
     settings.custom_games = clean_custom;
@@ -172,10 +274,28 @@ pub fn normalize_settings(mut settings: Settings) -> Settings {
     }
 
     // Normalize per-game settings and ensure every game entry exists.
+    let _ = was_legacy_schema;
     let mut normalized_games = HashMap::new();
     for g in &all_games {
         let mut gs = settings.games.remove(&g.id).unwrap_or_default();
-        gs.mods_path = normalize_mods_path(&gs.mods_path);
+        let active_engine = match gs.engine.as_deref() {
+            Some(raw) => {
+                let norm = normalize_engine(raw);
+                if g.is_custom.unwrap_or(false)
+                    || g.supported_engines.is_empty()
+                    || g.supported_engines
+                        .iter()
+                        .any(|e| normalize_engine(e) == norm)
+                {
+                    norm
+                } else {
+                    normalize_engine(&g.default_engine)
+                }
+            }
+            None => normalize_engine(&g.default_engine),
+        };
+        gs.engine = Some(active_engine.to_string());
+        gs.mods_path = normalize_mods_path_for_engine(&gs.mods_path, active_engine);
         gs.game_path = gs
             .game_path
             .map(|s| s.trim().to_string())
@@ -188,9 +308,38 @@ pub fn normalize_settings(mut settings: Settings) -> Settings {
             .launch_args
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+
+        let mut normalized_profiles = HashMap::new();
+        for (eng_key, mut prof) in gs.engine_profiles.drain() {
+            let norm_key = normalize_engine(&eng_key).to_string();
+            prof.mods_path = normalize_mods_path_for_engine(&prof.mods_path, &norm_key);
+            prof.game_path = prof
+                .game_path
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            prof.loader_path = prof
+                .loader_path
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            prof.launch_args = prof
+                .launch_args
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            normalized_profiles.insert(norm_key, prof);
+        }
+        normalized_profiles.insert(active_engine.to_string(), snapshot_active_profile(&gs));
+        gs.engine_profiles = normalized_profiles;
+
         normalized_games.insert(g.id.clone(), gs);
     }
     settings.games = normalized_games;
+
+    settings.aurora_root = settings
+        .aurora_root
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
 
     // Normalize or infer xxmi_root.
     settings.xxmi_root = settings
@@ -394,6 +543,10 @@ mod tests {
             short_name: "MG".to_string(),
             short_name_en: None,
             loader: "XXMI".to_string(),
+            default_engine: ENGINE_XXMI.to_string(),
+            supported_engines: vec![ENGINE_XXMI.to_string()],
+            aurora_game_key: None,
+            default_mods_subpath: None,
             exe_hint: None,
             accent: None,
             is_custom: None,
@@ -406,6 +559,10 @@ mod tests {
             short_name: "F".to_string(),
             short_name_en: None,
             loader: "XXMI".to_string(),
+            default_engine: ENGINE_XXMI.to_string(),
+            supported_engines: vec![ENGINE_XXMI.to_string()],
+            aurora_game_key: None,
+            default_mods_subpath: None,
             exe_hint: None,
             accent: None,
             is_custom: None,
@@ -445,5 +602,121 @@ mod tests {
         assert_eq!(locales["ja"]["a"], "2");
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn migrates_v3_settings_to_v4_with_aurora_games_as_ue_pak() {
+        let legacy_json = r#"{
+            "schemaVersion": 3,
+            "activeGameId": "endfield",
+            "games": {
+                "neverness-to-everness": {
+                    "modsPath": "D:\\Games\\NTE\\HT\\Content\\Paks\\AuroraMods"
+                },
+                "endfield": {
+                    "modsPath": "C:\\EFMI\\Mods"
+                }
+            }
+        }"#;
+        let parsed: Settings = serde_json::from_str(legacy_json).unwrap();
+        let migrated = normalize_settings(parsed);
+        assert_eq!(migrated.schema_version, 4);
+        assert_eq!(
+            migrated.games["neverness-to-everness"].engine.as_deref(),
+            Some(ENGINE_UE_PAK)
+        );
+        assert_eq!(
+            migrated.games["silver-palace"].engine.as_deref(),
+            Some(ENGINE_UE_PAK)
+        );
+        assert_eq!(
+            migrated.games["endfield"].engine.as_deref(),
+            Some(ENGINE_XXMI)
+        );
+        assert_eq!(
+            migrated.games["wuthering-waves"].engine.as_deref(),
+            Some(ENGINE_XXMI)
+        );
+    }
+
+    #[test]
+    fn mode1_dual_engine_switch_preserves_independent_profiles() {
+        let mut s = normalize_settings(default_settings());
+        s = merge_settings_patch(
+            &s,
+            &serde_json::json!({
+                "games": {
+                    "wuthering-waves": {
+                        "modsPath": "D:\\XXMI\\WWMI\\Mods",
+                        "loaderPath": "D:\\XXMI\\XXMI Launcher.exe"
+                    }
+                }
+            }),
+        );
+        assert_eq!(s.games["wuthering-waves"].engine.as_deref(), Some(ENGINE_XXMI));
+
+        // Switch to ue-pak: old XXMI paths saved, ue-pak starts clean.
+        s = merge_settings_patch(
+            &s,
+            &serde_json::json!({
+                "games": {
+                    "wuthering-waves": {
+                        "engine": "ue-pak"
+                    }
+                }
+            }),
+        );
+        assert_eq!(s.games["wuthering-waves"].engine.as_deref(), Some(ENGINE_UE_PAK));
+        assert_eq!(s.games["wuthering-waves"].mods_path, "");
+
+        // Configure ue-pak paths.
+        s = merge_settings_patch(
+            &s,
+            &serde_json::json!({
+                "games": {
+                    "wuthering-waves": {
+                        "modsPath": "D:\\WuWa\\Client\\Content\\Paks\\~mods",
+                        "loaderPath": "D:\\Aurora\\Aurora.exe"
+                    }
+                }
+            }),
+        );
+
+        // Switch back to xxmi: XXMI paths restored cleanly.
+        s = merge_settings_patch(
+            &s,
+            &serde_json::json!({
+                "games": {
+                    "wuthering-waves": {
+                        "engine": "xxmi"
+                    }
+                }
+            }),
+        );
+        assert_eq!(s.games["wuthering-waves"].mods_path, "D:\\XXMI\\WWMI\\Mods");
+        assert_eq!(
+            s.games["wuthering-waves"].loader_path.as_deref(),
+            Some("D:\\XXMI\\XXMI Launcher.exe")
+        );
+
+        // Switch to ue-pak again: ue-pak paths restored cleanly.
+        s = merge_settings_patch(
+            &s,
+            &serde_json::json!({
+                "games": {
+                    "wuthering-waves": {
+                        "engine": "ue-pak"
+                    }
+                }
+            }),
+        );
+        assert_eq!(
+            s.games["wuthering-waves"].mods_path,
+            "D:\\WuWa\\Client\\Content\\Paks\\~mods"
+        );
+        assert_eq!(
+            s.games["wuthering-waves"].loader_path.as_deref(),
+            Some("D:\\Aurora\\Aurora.exe")
+        );
     }
 }

@@ -424,7 +424,12 @@ export function RosterPresetModal({
       const res = await window.moddeck.applyRosterPreset(game.id, preset.id)
       if (res.ok) {
         setActivePresetId(preset.id)
-        onNotify?.(t('preset.schemeSwitched', { name: preset.name }), 'ok')
+        onNotify?.(
+          res.requiresRestart
+            ? t('engine.schemeRestartToast')
+            : t('preset.schemeSwitched', { name: preset.name }),
+          res.requiresRestart ? 'info' : 'ok'
+        )
       } else {
         onNotify?.(res.error || t('preset.schemeSwitchFailed'), 'err')
       }

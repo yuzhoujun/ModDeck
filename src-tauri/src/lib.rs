@@ -11,13 +11,14 @@ mod presets;
 mod roster;
 mod settings;
 mod storage;
+mod ue_pak;
 mod updater;
 
 use games::{get_all_games, get_game, is_builtin_game, sanitize_custom_game};
 use library::{
     build_snapshot, create_character_dir, decode_asset_query, get_mod_details,
     is_allowed_asset_path, list_mods, resolve_character_dir, resolve_mod_target_dir,
-    set_mod_preview_file, sync_missing_roster_folders_to_disk, toggle_mod as fs_toggle_mod,
+    set_mod_preview_file, set_mod_preview_file_at_dir, sync_missing_roster_folders_to_disk, toggle_mod as fs_toggle_mod,
 };
 use metadata::{
     clear_character_cover_files, get_character_meta, load_metadata, mark_roster_initialized,
@@ -945,6 +946,18 @@ fn get_mods(
         .get(&key)
         .cloned()
         .unwrap_or_default();
+    let engine = get_game(&guard.settings, &game_id)
+        .map(|g| games::effective_game_engine(&g, Some(gs)))
+        .unwrap_or(models::ENGINE_XXMI);
+    if engine == models::ENGINE_UE_PAK {
+        return ue_pak::list_ue_pak_mods(
+            Path::new(&gs.mods_path),
+            &character_folder,
+            &guard.settings.ui.sort_mods,
+            &custom_order,
+            &guard.settings.ui.ignored_mod_dirs,
+        );
+    }
     list_mods(
         Path::new(&gs.mods_path),
         &character_folder,
@@ -968,6 +981,7 @@ fn toggle_mod_cmd(
         return ToggleResult {
             ok: false,
             reloaded: None,
+            requires_restart: None,
             error: Some(format!("Unknown game: {game_id}")),
         };
     };
@@ -975,10 +989,50 @@ fn toggle_mod_cmd(
         return ToggleResult {
             ok: false,
             reloaded: None,
+            requires_restart: None,
             error: Some("Mods path not configured".into()),
         };
     }
+    let engine = get_game(&guard.settings, &game_id)
+        .map(|g| games::effective_game_engine(&g, guard.settings.games.get(&game_id)))
+        .unwrap_or(models::ENGINE_XXMI);
     mark_internal_fs_mutation();
+    if engine == models::ENGINE_UE_PAK {
+        let ignored = guard.settings.ui.ignored_mod_dirs.clone();
+        return match ue_pak::toggle_ue_pak_mod(
+            Path::new(&mods_path_str),
+            &character_folder,
+            &mod_folder,
+            enable,
+            exclusive,
+            &ignored,
+        ) {
+            Ok(()) => {
+                record_recent_mod(
+                    &mut guard.settings,
+                    &game_id,
+                    &character_folder,
+                    &mod_folder,
+                    &mod_folder,
+                );
+                let _ = save_settings_atomic(&guard.base_dir, &guard.settings);
+                drop(guard);
+                emit_state_changed(&app, Some(&game_id), Some(&character_folder));
+                ToggleResult {
+                    ok: true,
+                    reloaded: Some(false),
+                    requires_restart: Some(true),
+                    error: None,
+                }
+            }
+            Err(err) => ToggleResult {
+                ok: false,
+                reloaded: None,
+                requires_restart: None,
+                error: Some(err),
+            },
+        };
+    }
     match fs_toggle_mod(
         Path::new(&mods_path_str),
         &character_folder,
@@ -1021,12 +1075,14 @@ fn toggle_mod_cmd(
             ToggleResult {
                 ok: true,
                 reloaded,
+                requires_restart: None,
                 error: None,
             }
         }
         Err(err) => ToggleResult {
             ok: false,
             reloaded: None,
+            requires_restart: None,
             error: Some(err),
         },
     }
@@ -1045,6 +1101,16 @@ fn get_mod_details_cmd(
         .games
         .get(&game_id)
         .ok_or_else(|| format!("Unknown game: {game_id}"))?;
+    let engine = get_game(&guard.settings, &game_id)
+        .map(|g| games::effective_game_engine(&g, Some(gs)))
+        .unwrap_or(models::ENGINE_XXMI);
+    if engine == models::ENGINE_UE_PAK {
+        return ue_pak::get_ue_pak_mod_details(
+            Path::new(&gs.mods_path),
+            &character_folder,
+            &mod_folder,
+        );
+    }
     get_mod_details(Path::new(&gs.mods_path), &character_folder, &mod_folder)
 }
 
@@ -1061,6 +1127,12 @@ fn open_character_folder(
             error: Some("Unknown game".into()),
         };
     };
+    let engine = get_game(&guard.settings, &game_id)
+        .map(|g| games::effective_game_engine(&g, Some(gs)))
+        .unwrap_or(models::ENGINE_XXMI);
+    if engine == models::ENGINE_UE_PAK && character_folder == models::VIRTUAL_UNCATEGORIZED_FOLDER {
+        return open_in_explorer(&library::resolve_character_base(Path::new(&gs.mods_path)));
+    }
     match resolve_character_dir(Path::new(&gs.mods_path), &character_folder) {
         Ok(dir) => open_in_explorer(&dir),
         Err(e) => SimpleResult {
@@ -1084,6 +1156,18 @@ fn open_mod_folder(
             error: Some("Unknown game".into()),
         };
     };
+    let engine = get_game(&guard.settings, &game_id)
+        .map(|g| games::effective_game_engine(&g, Some(gs)))
+        .unwrap_or(models::ENGINE_XXMI);
+    if engine == models::ENGINE_UE_PAK {
+        return match ue_pak::resolve_ue_mod_dir(Path::new(&gs.mods_path), &character_folder, &mod_folder) {
+            Ok(dir) => open_in_explorer(&dir),
+            Err(e) => SimpleResult {
+                ok: false,
+                error: Some(e),
+            },
+        };
+    }
     match resolve_character_dir(Path::new(&gs.mods_path), &character_folder) {
         Ok(dir) => open_in_explorer(&dir.join(mod_folder)),
         Err(e) => SimpleResult {
@@ -1976,7 +2060,9 @@ async fn pick_xxmi_root(
         return Ok(AutoDetectPathsResult {
             ok: false,
             xxmi_root: None,
+            aurora_root: None,
             detected_games: Vec::new(),
+            missing_loaders: Vec::new(),
             settings: None,
             error: None,
         });
@@ -1986,7 +2072,7 @@ async fn pick_xxmi_root(
         let guard = state.0.lock().expect("state lock");
         guard.settings.clone()
     };
-    let mut result = detect::detect_xxmi_and_game_paths(&current, Some(&picked));
+    let mut result = detect::detect_all_paths(&current, Some(&picked), None);
     if let Some(updated) = result.settings.take() {
         let normalized = normalize_settings(updated);
         let mut guard = state.0.lock().expect("state lock");
@@ -1994,7 +2080,61 @@ async fn pick_xxmi_root(
             return Ok(AutoDetectPathsResult {
                 ok: false,
                 xxmi_root: result.xxmi_root,
+                aurora_root: result.aurora_root,
                 detected_games: result.detected_games,
+                missing_loaders: result.missing_loaders,
+                settings: None,
+                error: Some(err),
+            });
+        }
+        guard.settings = normalized.clone();
+        let active_id = guard.settings.active_game_id.clone();
+        drop(guard);
+        emit_state_changed(&app, Some(&active_id), None);
+        result.settings = Some(normalized);
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+async fn pick_aurora_root(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    default_path: Option<String>,
+) -> Result<AutoDetectPathsResult, String> {
+    let fallback_default = {
+        let guard = state.0.lock().expect("state lock");
+        default_path.or_else(|| guard.settings.aurora_root.clone())
+    };
+    let Some(picked) =
+        pick_folder_async(app.clone(), "Select Aurora Install Folder", fallback_default).await
+    else {
+        return Ok(AutoDetectPathsResult {
+            ok: false,
+            xxmi_root: None,
+            aurora_root: None,
+            detected_games: Vec::new(),
+            missing_loaders: Vec::new(),
+            settings: None,
+            error: None,
+        });
+    };
+
+    let current = {
+        let guard = state.0.lock().expect("state lock");
+        guard.settings.clone()
+    };
+    let mut result = detect::detect_all_paths(&current, None, Some(&picked));
+    if let Some(updated) = result.settings.take() {
+        let normalized = normalize_settings(updated);
+        let mut guard = state.0.lock().expect("state lock");
+        if let Err(err) = save_settings_atomic(&guard.base_dir, &normalized) {
+            return Ok(AutoDetectPathsResult {
+                ok: false,
+                xxmi_root: result.xxmi_root,
+                aurora_root: result.aurora_root,
+                detected_games: result.detected_games,
+                missing_loaders: result.missing_loaders,
                 settings: None,
                 error: Some(err),
             });
@@ -2014,7 +2154,7 @@ fn auto_detect_paths(app: AppHandle, state: State<'_, AppState>) -> AutoDetectPa
         let guard = state.0.lock().expect("state lock");
         guard.settings.clone()
     };
-    let mut result = detect::detect_xxmi_and_game_paths(&current, None);
+    let mut result = detect::detect_all_paths(&current, None, None);
     if let Some(updated) = result.settings.take() {
         let normalized = normalize_settings(updated);
         let mut guard = state.0.lock().expect("state lock");
@@ -2022,7 +2162,9 @@ fn auto_detect_paths(app: AppHandle, state: State<'_, AppState>) -> AutoDetectPa
             return AutoDetectPathsResult {
                 ok: false,
                 xxmi_root: result.xxmi_root,
+                aurora_root: result.aurora_root,
                 detected_games: result.detected_games,
+                missing_loaders: result.missing_loaders,
                 settings: None,
                 error: Some(err),
             };
@@ -2047,16 +2189,48 @@ fn check_environment(state: State<'_, AppState>, game_id: Option<String>) -> Vec
 }
 
 #[tauri::command]
-fn open_environment_folder(state: State<'_, AppState>, game_id: String) -> SimpleResult {
-    let mods_path = {
+fn open_environment_folder(
+    state: State<'_, AppState>,
+    game_id: String,
+    engine: Option<String>,
+) -> SimpleResult {
+    let (mods_path, eff_engine) = {
         let guard = state.0.lock().expect("state lock");
-        guard
-            .settings
-            .games
-            .get(&game_id)
-            .map(|g| g.mods_path.trim().to_string())
-            .unwrap_or_default()
+        let game_def = get_game(&guard.settings, &game_id);
+        let gs = guard.settings.games.get(&game_id);
+        let active_engine = game_def
+            .as_ref()
+            .map(|g| games::effective_game_engine(g, gs))
+            .unwrap_or(models::ENGINE_XXMI);
+        let target_engine = engine
+            .as_deref()
+            .map(games::normalize_engine)
+            .unwrap_or(active_engine);
+        let mp = if target_engine == active_engine {
+            gs.map(|g| g.mods_path.trim().to_string()).unwrap_or_default()
+        } else {
+            gs.and_then(|g| g.engine_profiles.get(target_engine))
+                .map(|p| p.mods_path.trim().to_string())
+                .unwrap_or_default()
+        };
+        (mp, target_engine)
     };
+    if eff_engine == models::ENGINE_UE_PAK {
+        if mods_path.is_empty() {
+            return SimpleResult {
+                ok: false,
+                error: Some("Mods directory is not configured".to_string()),
+            };
+        }
+        let target = PathBuf::from(&mods_path);
+        if !target.is_dir() {
+            return SimpleResult {
+                ok: false,
+                error: Some(format!("Path does not exist: {}", target.display())),
+            };
+        }
+        return open_in_explorer(&target);
+    }
     let Some(root) = detect::resolve_env_root(&mods_path) else {
         return SimpleResult {
             ok: false,
@@ -2711,6 +2885,12 @@ fn analyze_mod_ini(
     if mods_path.is_empty() {
         return Err("Mods directory is not configured".to_string());
     }
+    let engine = get_game(&guard.settings, &game_id)
+        .map(|g| games::effective_game_engine(&g, guard.settings.games.get(&game_id)))
+        .unwrap_or(models::ENGINE_XXMI);
+    if engine == models::ENGINE_UE_PAK {
+        return Err("INI static analysis is not applicable to UE Pak mods".to_string());
+    }
     let mod_dir = resolve_mod_target_dir(Path::new(mods_path), &character_folder, &mod_folder)?;
     let rules = guard.settings.ui.variable_ignore_rules.clone();
     drop(guard);
@@ -2724,6 +2904,12 @@ fn scan_character_hash_conflicts(
     character_folder: String,
 ) -> Result<Vec<CharacterHashConflict>, String> {
     let guard = state.0.lock().expect("state lock");
+    let engine = get_game(&guard.settings, &game_id)
+        .map(|g| games::effective_game_engine(&g, guard.settings.games.get(&game_id)))
+        .unwrap_or(models::ENGINE_XXMI);
+    if engine == models::ENGINE_UE_PAK {
+        return Ok(Vec::new());
+    }
     let mods_path = guard
         .settings
         .games
@@ -2815,6 +3001,24 @@ fn audit_game_conflicts(state: State<'_, AppState>, game_id: String) -> GameConf
     let env = detect::check_environment_for_settings(&settings, Some(&game_id), is_en)
         .into_iter()
         .next();
+    let engine = get_game(&settings, &game_id)
+        .map(|g| games::effective_game_engine(&g, settings.games.get(&game_id)))
+        .unwrap_or(models::ENGINE_XXMI);
+    if engine == models::ENGINE_UE_PAK {
+        return GameConflictAuditReport {
+            game_id,
+            mods_path,
+            scanned_at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0),
+            scanned_mods: 0,
+            scanned_ini_files: 0,
+            environment: env,
+            items: Vec::new(),
+            summary: models::ConflictAuditSummary::default(),
+        };
+    }
     ini_analysis::audit_game_mods_conflicts(
         &game_id,
         &mods_path,
@@ -3007,6 +3211,12 @@ fn get_mod_presets(
     mod_folder: String,
 ) -> Vec<ModVariantPreset> {
     let guard = state.0.lock().expect("state lock");
+    let engine = get_game(&guard.settings, &game_id)
+        .map(|g| games::effective_game_engine(&g, guard.settings.games.get(&game_id)))
+        .unwrap_or(models::ENGINE_XXMI);
+    if engine == models::ENGINE_UE_PAK {
+        return Vec::new();
+    }
     let mods_path = guard
         .settings
         .games
@@ -3495,6 +3705,24 @@ fn apply_roster_preset(
     if mods_path.is_empty() {
         return ToggleResult::err("Mods directory is not configured");
     }
+    let engine = get_game(&guard.settings, &game_id)
+        .map(|g| games::effective_game_engine(&g, guard.settings.games.get(&game_id)))
+        .unwrap_or(models::ENGINE_XXMI);
+    if engine == models::ENGINE_UE_PAK {
+        let ignored = guard.settings.ui.ignored_mod_dirs.clone();
+        let res = ue_pak::apply_ue_pak_roster_preset(
+            &base_dir,
+            &game_id,
+            Path::new(&mods_path),
+            &preset_id,
+            &ignored,
+        );
+        drop(guard);
+        if res.ok {
+            emit_state_changed(&app, Some(&game_id), None);
+        }
+        return res;
+    }
     let rules = guard.settings.ui.variable_ignore_rules.clone();
     let auto_reload = guard.settings.ui.auto_reload_roster_preset;
     let res = presets::apply_roster_preset(
@@ -3784,6 +4012,7 @@ async fn set_character_cover(
         return Ok(ToggleResult {
             ok: false,
             reloaded: None,
+            requires_restart: None,
             error: Some("Invalid character folder".to_string()),
         });
     }
@@ -3807,6 +4036,7 @@ async fn set_character_cover(
         return Ok(ToggleResult {
             ok: false,
             reloaded: None,
+            requires_restart: None,
             error: None,
         });
     };
@@ -3823,6 +4053,7 @@ async fn set_character_cover(
             return Ok(ToggleResult {
                 ok: false,
                 reloaded: None,
+            requires_restart: None,
                 error: Some(err),
             });
         }
@@ -3837,6 +4068,7 @@ async fn set_character_cover(
         return Ok(ToggleResult {
             ok: false,
             reloaded: None,
+            requires_restart: None,
             error: Some(err),
         });
     }
@@ -3845,6 +4077,7 @@ async fn set_character_cover(
     Ok(ToggleResult {
         ok: true,
         reloaded: None,
+            requires_restart: None,
         error: None,
     })
 }
@@ -4017,6 +4250,7 @@ async fn set_mod_preview(
                     return Ok(ToggleResult {
                         ok: false,
                         reloaded: None,
+            requires_restart: None,
                         error: None,
                     });
                 }
@@ -4029,18 +4263,29 @@ async fn set_mod_preview(
         return Ok(ToggleResult {
             ok: false,
             reloaded: None,
+            requires_restart: None,
             error: Some(format!("Unknown game: {game_id}")),
         });
     };
-    if let Err(err) = set_mod_preview_file(
-        Path::new(&mods_path_str),
-        &character_folder,
-        &mod_folder,
-        &resolved_source,
-    ) {
+    let engine = get_game(&guard.settings, &game_id)
+        .map(|g| games::effective_game_engine(&g, guard.settings.games.get(&game_id)))
+        .unwrap_or(models::ENGINE_XXMI);
+    let preview_res = if engine == models::ENGINE_UE_PAK {
+        ue_pak::resolve_ue_mod_dir(Path::new(&mods_path_str), &character_folder, &mod_folder)
+            .and_then(|dir| set_mod_preview_file_at_dir(&dir, &resolved_source))
+    } else {
+        set_mod_preview_file(
+            Path::new(&mods_path_str),
+            &character_folder,
+            &mod_folder,
+            &resolved_source,
+        )
+    };
+    if let Err(err) = preview_res {
         return Ok(ToggleResult {
             ok: false,
             reloaded: None,
+            requires_restart: None,
             error: Some(err),
         });
     }
@@ -4049,6 +4294,7 @@ async fn set_mod_preview(
     Ok(ToggleResult {
         ok: true,
         reloaded: None,
+            requires_restart: None,
         error: None,
     })
 }
@@ -4072,6 +4318,7 @@ fn reorder_characters(
         return ToggleResult {
             ok: false,
             reloaded: None,
+            requires_restart: None,
             error: Some(err),
         };
     }
@@ -4080,6 +4327,7 @@ fn reorder_characters(
     ToggleResult {
         ok: true,
         reloaded: None,
+            requires_restart: None,
         error: None,
     }
 }
@@ -4105,6 +4353,7 @@ fn reorder_mods(
         return ToggleResult {
             ok: false,
             reloaded: None,
+            requires_restart: None,
             error: Some(err),
         };
     }
@@ -4113,6 +4362,7 @@ fn reorder_mods(
     ToggleResult {
         ok: true,
         reloaded: None,
+            requires_restart: None,
         error: None,
     }
 }
@@ -4561,6 +4811,7 @@ pub fn run() {
             set_only_show_configured_games,
             pick_mods_folder,
             pick_xxmi_root,
+            pick_aurora_root,
             auto_detect_paths,
             check_environment,
             open_environment_folder,

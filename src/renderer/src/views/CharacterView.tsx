@@ -4,6 +4,7 @@ import type {
   CharacterInfo,
   GameDef,
   ModDetails,
+  ModEngine,
   ModInfo,
   UiSettings
 } from '../../../shared/types'
@@ -37,10 +38,12 @@ export function CharacterView({
   onCover,
   onOpenCharacterFolder,
   onReorderMods,
+  engine = 'xxmi',
   onRefresh,
   onNotify
 }: {
   game: GameDef
+  engine?: ModEngine
   character: CharacterInfo
   mods: ModInfo[]
   loading: boolean
@@ -98,6 +101,10 @@ export function CharacterView({
   }, [mods])
 
   useEffect(() => {
+    if (engine === 'ue-pak') {
+      setConflicts([])
+      return
+    }
     const enabledCount = mods.filter((m) => m.enabled).length
     if (enabledCount < 2) {
       setConflicts([])
@@ -152,7 +159,7 @@ export function CharacterView({
   }
 
   async function toggleAndRefresh(mod: ModInfo) {
-    const nextFolder = mod.enabled ? `DISABLED_${mod.name}` : mod.name
+    const nextFolder = engine === 'ue-pak' ? mod.folderName : mod.enabled ? `DISABLED_${mod.name}` : mod.name
     await onToggle(mod, selectMode === 'single')
     if (selectedName === mod.name) {
       try {
@@ -214,8 +221,9 @@ export function CharacterView({
       <header className="char-head">
         <button
           className="char-avatar"
-          onClick={onCover}
-          title={t('character.changeCover')}
+          onClick={character.isVirtual ? undefined : onCover}
+          disabled={character.isVirtual}
+          title={character.isVirtual ? name : t('character.changeCover')}
           style={{ borderColor: `${game.accent}66` }}
         >
           {character.coverUrl ? (
@@ -239,10 +247,12 @@ export function CharacterView({
           </div>
         </div>
         <div className="actions">
-          <button className="btn ghost" onClick={onEdit}>
-            <Icon name="edit" size={15} />
-            {t('common.edit')}
-          </button>
+          {!character.isVirtual ? (
+            <button className="btn ghost" onClick={onEdit}>
+              <Icon name="edit" size={15} />
+              {t('common.edit')}
+            </button>
+          ) : null}
           <button className="btn ghost" onClick={onOpenCharacterFolder}>
             <Icon name="folder" size={15} />
             {t('character.openFolder')}
@@ -473,6 +483,7 @@ export function CharacterView({
         {selectedName ? (
           <ModDetailsPanel
             gameId={game.id}
+            engine={engine}
             details={details}
             loading={detailsLoading}
             error={detailsError}

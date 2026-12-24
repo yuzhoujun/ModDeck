@@ -1586,7 +1586,7 @@ pub fn count_all_roster_presets(base_dir: &Path) -> usize {
     count
 }
 
-fn get_assignment_mod_items(assignment: &CharacterModAssignment) -> Vec<ModAssignmentItem> {
+pub(crate) fn get_assignment_mod_items(assignment: &CharacterModAssignment) -> Vec<ModAssignmentItem> {
     if let Some(mods) = &assignment.mods {
         if !mods.is_empty() {
             return mods
