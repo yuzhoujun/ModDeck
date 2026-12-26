@@ -226,7 +226,6 @@ pub fn find_canonical_en(
         .filter(|en| !en.is_empty())
 }
 
-#[allow(dead_code)]
 pub fn find_canonical_zh(
     game_id: &str,
     folder_or_name: &str,
@@ -545,14 +544,22 @@ fn contains_token(haystack_raw: &str, token_raw: &str) -> bool {
         || normalize_match_text(haystack_raw).contains(&normalize_match_text(token))
 }
 
-/// Matches a candidate mod against existing character directories and the merged roster.
-pub fn match_character_for_mod(
+#[derive(Debug, Clone)]
+pub struct CharacterMatchScore {
+    pub folder: String,
+    pub reason: String,
+    pub score: usize,
+    pub matched: bool,
+}
+
+/// Scores a candidate mod against existing character directories and the merged roster.
+pub fn score_character_for_mod(
     game_id: &str,
     cache: Option<&RosterCacheFile>,
     existing_characters: &[crate::models::CharacterInfo],
     texts_to_match: &[&str],
     prefer_en: bool,
-) -> (String, String) {
+) -> CharacterMatchScore {
     let combined_raw = texts_to_match
         .iter()
         .copied()
@@ -560,15 +567,17 @@ pub fn match_character_for_mod(
         .collect::<Vec<_>>()
         .join(" / ");
     if combined_raw.trim().is_empty() {
-        return (
-            if prefer_en { "Others" } else { "其他" }.to_string(),
-            if prefer_en {
+        return CharacterMatchScore {
+            folder: if prefer_en { "Others" } else { "其他" }.to_string(),
+            reason: if prefer_en {
                 "Unmatched (default Others)"
             } else {
                 "未匹配（默认其他）"
             }
             .to_string(),
-        );
+            score: 0,
+            matched: false,
+        };
     }
 
     let roster = get_merged_roster(game_id, cache);
@@ -682,7 +691,12 @@ pub fn match_character_for_mod(
     }
 
     if let Some(m) = best {
-        return (m.folder, m.reason);
+        return CharacterMatchScore {
+            folder: m.folder,
+            reason: m.reason,
+            score: m.score,
+            matched: true,
+        };
     }
 
     let existing_other = existing_by_norm
@@ -692,15 +706,29 @@ pub fn match_character_for_mod(
     let default_folder = existing_other
         .map(|c| c.folder.clone())
         .unwrap_or_else(|| if prefer_en { "Others" } else { "其他" }.to_string());
-    (
-        default_folder,
-        if prefer_en {
+    CharacterMatchScore {
+        folder: default_folder,
+        reason: if prefer_en {
             "Unmatched (default Others)"
         } else {
             "未匹配（默认其他）"
         }
         .to_string(),
-    )
+        score: 0,
+        matched: false,
+    }
+}
+
+/// Matches a candidate mod against existing character directories and the merged roster.
+pub fn match_character_for_mod(
+    game_id: &str,
+    cache: Option<&RosterCacheFile>,
+    existing_characters: &[crate::models::CharacterInfo],
+    texts_to_match: &[&str],
+    prefer_en: bool,
+) -> (String, String) {
+    let res = score_character_for_mod(game_id, cache, existing_characters, texts_to_match, prefer_en);
+    (res.folder, res.reason)
 }
 
 #[cfg(test)]

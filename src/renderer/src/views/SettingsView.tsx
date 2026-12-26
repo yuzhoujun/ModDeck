@@ -30,7 +30,6 @@ export function SettingsView({
   initialUpdateCheck = null,
   onSave,
   onNotify,
-  onLegacyCleaned,
   onAddCustomGame,
   onEditCustomGame,
   onDeleteCustomGame
@@ -41,7 +40,6 @@ export function SettingsView({
   initialUpdateCheck?: UpdateCheckResult | null
   onSave: (patch: SettingsPatch) => Promise<void>
   onNotify: (text: string, kind?: 'ok' | 'err' | 'info') => void
-  onLegacyCleaned?: () => void
   onAddCustomGame?: () => void
   onEditCustomGame?: (game: GameDef) => void
   onDeleteCustomGame?: (gameId: string) => Promise<void>
@@ -120,7 +118,6 @@ export function SettingsView({
   const [bundleBusy, setBundleBusy] = useState(false)
   const [restoringBackupId, setRestoringBackupId] = useState<string | null>(null)
   const [pruningBackups, setPruningBackups] = useState(false)
-  const [cleaningLegacy, setCleaningLegacy] = useState(false)
   const [installMode, setInstallMode] = useState<InstallModeInfo | null>(null)
   const [checkingUpdate, setCheckingUpdate] = useState(false)
   const [updateResult, setUpdateResult] = useState<UpdateCheckResult | null>(initialUpdateCheck)
@@ -718,30 +715,6 @@ export function SettingsView({
       onNotify(errorMessage(error), 'err')
     } finally {
       setPruningBackups(false)
-    }
-  }
-
-  async function handleCleanLegacy() {
-    setCleaningLegacy(true)
-    try {
-      const res = await window.moddeck.cleanLegacyElectronData()
-      if (!res.ok) {
-        onNotify(res.error || t('common.operationFailed'), 'err')
-      } else {
-        onNotify(
-          t('settings.storage.legacyCleanSuccess', {
-            count: res.deletedFiles,
-            size: formatBytes(res.freedBytes)
-          }),
-          'ok'
-        )
-        onLegacyCleaned?.()
-      }
-      await refreshStorageOverview()
-    } catch (error) {
-      onNotify(errorMessage(error), 'err')
-    } finally {
-      setCleaningLegacy(false)
     }
   }
 
@@ -2337,63 +2310,6 @@ export function SettingsView({
                 {t('settings.storage.bundleImportBtn')}
               </button>
             </div>
-          </section>
-
-          <section className="settings-card">
-            <div className="settings-card-head">
-              <div
-                className="settings-card-icon"
-                style={{
-                  background: 'rgba(168, 85, 247, 0.12)',
-                  color: '#c084fc',
-                  borderColor: 'rgba(168, 85, 247, 0.25)'
-                }}
-              >
-                <Icon name="trash" size={18} />
-              </div>
-              <div style={{ flex: 1 }}>
-                <h3>{t('settings.storage.legacyTitle')}</h3>
-              </div>
-              <button
-                type="button"
-                className="btn primary small-btn"
-                disabled={cleaningLegacy || !storageOverview || storageOverview.legacyElectronFiles === 0}
-                onClick={() => void handleCleanLegacy()}
-              >
-                <Icon name="trash" size={13} />
-                {cleaningLegacy ? t('common.processing') : t('settings.storage.legacyCleanBtn')}
-              </button>
-            </div>
-            {storageOverview ? (
-              storageOverview.legacyElectronFiles > 0 ? (
-                <div className="setting-group-desc" style={{ marginTop: 0 }}>
-                  <div>
-                    <strong>
-                      {t('settings.storage.legacyDetected', {
-                        count: storageOverview.legacyElectronFiles,
-                        size: formatBytes(storageOverview.legacyElectronBytes)
-                      })}
-                    </strong>
-                  </div>
-                  <div className="row" style={{ flexWrap: 'wrap', gap: '6px', marginTop: '6px' }}>
-                    {storageOverview.legacyElectronItems.map((item) => (
-                      <span key={item} className="tag">
-                        {item}
-                      </span>
-                    ))}
-                  </div>
-                  <div className="muted small" style={{ marginTop: '6px' }}>
-                    {t('settings.storage.legacyCleanHint')}
-                  </div>
-                </div>
-              ) : (
-                <div className="muted small" style={{ color: '#34d399' }}>
-                  {t('settings.storage.legacyCleanOk')}
-                </div>
-              )
-            ) : (
-              <div className="muted small">{t('common.loading')}</div>
-            )}
           </section>
 
           <section className="settings-card">

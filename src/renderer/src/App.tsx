@@ -13,7 +13,6 @@ import type {
   ImportParseResult,
   ModInfo,
   SettingsPatch,
-  StorageOverview,
   UiSettings,
   UpdateCheckResult
 } from '../../shared/types'
@@ -29,7 +28,7 @@ import { RosterPresetModal } from './components/RosterPresetModal'
 import { CharacterView } from './views/CharacterView'
 import { LibraryView } from './views/LibraryView'
 import { SettingsView } from './views/SettingsView'
-import { errorMessage, formatBytes } from './utils'
+import { errorMessage } from './utils'
 import { useI18n, getLocaleGameShortName, getLocaleGameName } from './i18n'
 import { cleanupStagedDrops, resolveDroppedItems } from './tauri-bridge'
 
@@ -70,8 +69,6 @@ export default function App() {
   const [suppressLaunchConflictWarn, setSuppressLaunchConflictWarn] = useState(false)
   const [pendingLaunch, setPendingLaunch] = useState<'game' | 'loader' | null>(null)
   const [envWarning, setEnvWarning] = useState<EnvironmentCheck | null>(null)
-  const [legacyStorage, setLegacyStorage] = useState<StorageOverview | null>(null)
-  const [cleaningLegacy, setCleaningLegacy] = useState(false)
   const [availableUpdate, setAvailableUpdate] = useState<UpdateCheckResult | null>(null)
   const [updatedNotice, setUpdatedNotice] = useState<{ from: string; to: string } | null>(null)
   const [lastUpdateCheck, setLastUpdateCheck] = useState<UpdateCheckResult | null>(null)
@@ -255,22 +252,6 @@ export default function App() {
     }
   }
 
-  useEffect(() => {
-    if (booting || !boot) return
-    let cancelled = false
-    window.moddeck
-      .getStorageOverview()
-      .then((overview) => {
-        if (!cancelled && overview.legacyElectronFiles > 0) {
-          setLegacyStorage(overview)
-        }
-      })
-      .catch(() => undefined)
-    return () => {
-      cancelled = true
-    }
-  }, [booting])
-
   function clearUpdateToastTimers() {
     if (updateFadeTimerRef.current) {
       clearTimeout(updateFadeTimerRef.current)
@@ -357,30 +338,6 @@ export default function App() {
     }, 10000)
     return clearUpdateToastTimers
   }, [hasFloatToast, updateToastHovered])
-
-  async function cleanLegacyFromBanner() {
-    setCleaningLegacy(true)
-    try {
-      const res = await window.moddeck.cleanLegacyElectronData()
-      if (!res.ok) {
-        notify(res.error || t('common.operationFailed'), 'err')
-      } else {
-        notify(
-          t('settings.storage.legacyCleanSuccess', {
-            count: res.deletedFiles,
-            size: formatBytes(res.freedBytes)
-          }),
-          'ok'
-        )
-      }
-      const next = await window.moddeck.getStorageOverview()
-      setLegacyStorage(next.legacyElectronFiles > 0 ? next : null)
-    } catch (error) {
-      notify(errorMessage(error), 'err')
-    } finally {
-      setCleaningLegacy(false)
-    }
-  }
 
   function notify(text: string, kind: ToastKind = 'ok') {
     setToast({ kind, text })
@@ -672,7 +629,25 @@ export default function App() {
           result.createdCharacters.length > 0
             ? t('common.createdCharactersSummary', { chars: result.createdCharacters.join('、') })
             : ''
-        notify(t('common.importedModsSummary', { count: result.importedMods, created }))
+        const affected = result.affectedGames ?? []
+        const hasOtherGame = affected.some((gid) => gid !== gameId)
+        if (hasOtherGame) {
+          const gameNames = affected
+            .map((gid) => {
+              const gDef = boot?.games.find((g) => g.id === gid)
+              return gDef ? getLocaleGameShortName(gDef, effectiveLocale) : gid
+            })
+            .join('、')
+          notify(
+            t('common.importedModsMultiGameSummary', {
+              count: result.importedMods,
+              games: gameNames,
+              created
+            })
+          )
+        } else {
+          notify(t('common.importedModsSummary', { count: result.importedMods, created }))
+        }
       }
       if (failed.length > 0) {
         notify(failed[0].message || t('common.someImportsFailed'), 'err')
@@ -699,6 +674,68 @@ export default function App() {
     const sessionId = parsedImport.result.sessionId
     setParsedImport(null)
     await window.moddeck.importDiscard(sessionId).catch(() => undefined)
+  }
+
+  async function handleAutoCategorizeUeMods() {
+    if (!snapshot) return
+    setBusy(true)
+    try {
+      const res = await window.moddeck.autoCategorizeUeMods(snapshot.game.id)
+      const nextSnap = await refreshSnapshot(snapshot.game.id)
+      const stillUncat = nextSnap.characters.find((c) => c.folder === '_uncategorized')
+      if (stillUncat) {
+        setSelected(stillUncat)
+        await loadModsFor(snapshot.game.id, stillUncat)
+      } else {
+        setSelected(null)
+        setView('library')
+      }
+      if (!res.ok) {
+        notify(res.error || t('common.operationFailed'), 'err')
+      } else if (res.movedCount > 0) {
+        notify(
+          t('character.autoCategorizeSuccess', {
+            moved: res.movedCount,
+            skipped: res.skippedCount
+          }),
+          'ok'
+        )
+      } else {
+        notify(t('character.autoCategorizeNone'), 'info')
+      }
+    } catch (error) {
+      notify(errorMessage(error), 'err')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function handleNormalizeFolders(targetLocale: string) {
+    if (!snapshot) return
+    setBusy(true)
+    try {
+      const res = await window.moddeck.normalizeCharacterFolders(snapshot.game.id, targetLocale)
+      await refreshSnapshot(snapshot.game.id)
+      if (!res.ok) {
+        notify(res.error || t('common.operationFailed'), 'err')
+      } else if (res.renamedCount > 0) {
+        notify(
+          res.mergedCount > 0
+            ? t('library.normalizeSuccessWithMerge', {
+                renamed: res.renamedCount,
+                merged: res.mergedCount
+              })
+            : t('library.normalizeSuccess', { renamed: res.renamedCount }),
+          'ok'
+        )
+      } else {
+        notify(t('library.normalizeNone'), 'info')
+      }
+    } catch (error) {
+      notify(errorMessage(error), 'err')
+    } finally {
+      setBusy(false)
+    }
   }
 
   function isExternalFileDrag(event: DragEvent<HTMLElement>): boolean {
@@ -1362,48 +1399,6 @@ export default function App() {
             </div>
           </div>
         ) : null}
-        {legacyStorage && legacyStorage.legacyElectronFiles > 0 ? (
-          <div className="env-banner">
-            <div className="env-banner-main">
-              <Icon name="box" size={18} />
-              <div>
-                <strong>{t('common.legacyBannerTitle')}</strong>
-                <span>
-                  {t('common.legacyBannerDesc', {
-                    count: legacyStorage.legacyElectronFiles,
-                    size: formatBytes(legacyStorage.legacyElectronBytes),
-                    items: legacyStorage.legacyElectronItems.slice(0, 4).join(', ')
-                  })}
-                </span>
-              </div>
-            </div>
-            <div className="env-banner-actions">
-              <button
-                className="btn primary small-btn"
-                disabled={cleaningLegacy}
-                onClick={() => void cleanLegacyFromBanner()}
-              >
-                {cleaningLegacy ? t('common.processing') : t('common.legacyCleanNow')}
-              </button>
-              <button
-                className="btn ghost small-btn"
-                onClick={() => {
-                  setSettingsTab('storage')
-                  setView('settings')
-                }}
-              >
-                {t('common.legacyOpenStorage')}
-              </button>
-              <button
-                className="icon-btn"
-                onClick={() => setLegacyStorage(null)}
-                title={t('common.closeThisTime')}
-              >
-                <Icon name="close" size={15} />
-              </button>
-            </div>
-          </div>
-        ) : null}
         {view === 'settings' ? (
           <SettingsView
             games={boot.games}
@@ -1412,7 +1407,6 @@ export default function App() {
             initialUpdateCheck={lastUpdateCheck}
             onSave={saveSettings}
             onNotify={notify}
-            onLegacyCleaned={() => setLegacyStorage(null)}
             onAddCustomGame={() => {
               setEditingCustomGame(null)
               setCustomGameModalOpen(true)
@@ -1447,6 +1441,7 @@ export default function App() {
             onEdit={() => setEditing(selected)}
             onCover={changeCover}
             onOpenCharacterFolder={openCharacterFolder}
+            onAutoCategorize={handleAutoCategorizeUeMods}
             onReorderMods={reorderMods}
             onRefresh={() =>
               void (async () => {
@@ -1485,6 +1480,7 @@ export default function App() {
             activeConflictCount={activeConflictCount}
             isConfiguredFilterActive={boot.settings.onlyShowConfiguredGames}
             onDisableConfiguredFilter={() => void toggleOnlyShowConfigured()}
+            onNormalizeFolders={handleNormalizeFolders}
           />
         )}
       </main>
@@ -1696,9 +1692,11 @@ export default function App() {
       {parsedImport && snapshot ? (
         <ImportPreviewModal
           game={snapshot.game}
+          games={boot.games}
+          settings={boot.settings}
           parsed={parsedImport.result}
           characters={snapshot.characters}
-          rosterNames={boot.rosterMap?.[snapshot.game.id]}
+          rosterMap={boot.rosterMap}
           targetCharacter={parsedImport.targetCharacter}
           onCancel={() => void cancelParsedImport()}
           onCommit={commitParsedImport}

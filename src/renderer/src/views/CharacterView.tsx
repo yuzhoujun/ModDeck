@@ -37,6 +37,7 @@ export function CharacterView({
   onEdit,
   onCover,
   onOpenCharacterFolder,
+  onAutoCategorize,
   onReorderMods,
   engine = 'xxmi',
   onRefresh,
@@ -64,6 +65,7 @@ export function CharacterView({
   onEdit: () => void
   onCover: () => void
   onOpenCharacterFolder: () => void
+  onAutoCategorize?: () => Promise<void> | void
   onReorderMods: (folders: string[]) => void
   onRefresh: () => void
   onNotify?: (text: string, kind?: 'ok' | 'err' | 'info') => void
@@ -251,6 +253,12 @@ export function CharacterView({
             <button className="btn ghost" onClick={onEdit}>
               <Icon name="edit" size={15} />
               {t('common.edit')}
+            </button>
+          ) : null}
+          {engine === 'ue-pak' && character.isVirtual && onAutoCategorize ? (
+            <button className="btn ghost" onClick={() => void onAutoCategorize()}>
+              <Icon name="layers" size={15} />
+              {t('character.autoCategorizeBtn')}
             </button>
           ) : null}
           <button className="btn ghost" onClick={onOpenCharacterFolder}>

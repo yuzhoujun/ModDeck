@@ -1,11 +1,13 @@
 use crate::library::{
     asset_url, find_character_cover_file, find_mod_preview, is_ignored_sandbox_dir, is_inside,
-    is_legacy_container, is_safe_segment, mtime_ms, resolve_character_base, resolve_character_dir,
+    is_legacy_container, is_safe_segment, move_dir_or_copy, mtime_ms, resolve_character_base,
+    resolve_character_dir, unique_dir_name,
 };
 use crate::metadata::get_character_meta;
 use crate::models::{
-    AuroraModMeta, CharacterInfo, GameDef, GameSettings, GameSnapshot, MetadataStore, ModDetails,
-    ModInfo, Settings, ToggleResult, ENGINE_UE_PAK, VIRTUAL_UNCATEGORIZED_FOLDER,
+    AuroraModMeta, AutoCategorizeMove, AutoCategorizeResult, CharacterInfo, GameDef, GameSettings,
+    GameSnapshot, MetadataStore, ModDetails, ModInfo, Settings, ToggleResult, ENGINE_UE_PAK,
+    VIRTUAL_UNCATEGORIZED_FOLDER,
 };
 use crate::presets::get_assignment_mod_items;
 use serde_json::Value;
@@ -413,6 +415,18 @@ pub fn build_ue_pak_snapshot(
                         roster_cache.as_ref(),
                     )
                 });
+            let canonical_zh_name = crate::roster::find_canonical_zh(
+                &game.id,
+                &folder,
+                roster_cache.as_ref(),
+            )
+            .or_else(|| {
+                crate::roster::find_canonical_zh(
+                    &game.id,
+                    &display_name,
+                    roster_cache.as_ref(),
+                )
+            });
 
             let mut cover_url = meta
                 .and_then(|m| m.cover_file.as_ref())
@@ -438,7 +452,8 @@ pub fn build_ue_pak_snapshot(
                         || m.aliases.as_ref().map(|a| !a.is_empty()).unwrap_or(false)
                 })
                 .unwrap_or(false)
-                || canonical_en_name.is_some();
+                || canonical_en_name.is_some()
+                || canonical_zh_name.is_some();
 
             let order = meta
                 .and_then(|m| m.order)
@@ -466,6 +481,7 @@ pub fn build_ue_pak_snapshot(
                 display_name,
                 aliases,
                 canonical_en_name,
+                canonical_zh_name,
                 mod_count,
                 enabled_count,
                 hidden_count: mod_count.saturating_sub(enabled_count),
@@ -494,6 +510,7 @@ pub fn build_ue_pak_snapshot(
             display_name: "Uncategorized".to_string(),
             aliases: vec!["flat".to_string(), "未归类".to_string()],
             canonical_en_name: Some("Uncategorized".to_string()),
+            canonical_zh_name: Some("未归类".to_string()),
             mod_count: flat_total,
             enabled_count: flat_enabled,
             hidden_count: flat_total.saturating_sub(flat_enabled),
@@ -878,6 +895,169 @@ pub fn apply_ue_pak_roster_preset(
     }
 }
 
+pub fn auto_categorize_uncategorized_mods(
+    base_dir: &Path,
+    game: &GameDef,
+    game_settings: &GameSettings,
+    metadata: &MetadataStore,
+    settings: &Settings,
+) -> AutoCategorizeResult {
+    let mods_path = Path::new(&game_settings.mods_path);
+    if game_settings.mods_path.trim().is_empty() || !mods_path.is_dir() {
+        return AutoCategorizeResult {
+            ok: false,
+            moved_count: 0,
+            skipped_count: 0,
+            moves: Vec::new(),
+            error: Some("Mods directory does not exist".to_string()),
+        };
+    }
+
+    let snapshot = build_ue_pak_snapshot(base_dir, game, game_settings, metadata, settings);
+    let existing_chars: Vec<CharacterInfo> = snapshot
+        .characters
+        .into_iter()
+        .filter(|c| !c.is_virtual.unwrap_or(false))
+        .collect();
+    let roster_cache = crate::roster::load_roster_cache(base_dir);
+    let prefer_en = crate::settings::is_non_zh_effective_locale(&settings.ui.language);
+    let base = resolve_character_base(mods_path);
+
+    let mut targets: Vec<(PathBuf, String)> = Vec::new();
+    if let Ok(entries) = fs::read_dir(&base) {
+        for entry in entries.flatten() {
+            let dir_path = entry.path();
+            if !dir_path.is_dir() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            if is_legacy_container(&name)
+                || is_ignored_sandbox_dir(&name, &settings.ui.ignored_mod_dirs)
+            {
+                continue;
+            }
+            if dir_has_direct_pak_files(&dir_path) {
+                targets.push((dir_path, name));
+            }
+        }
+    }
+    targets.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+
+    let mut moves = Vec::new();
+    let mut skipped_count = 0usize;
+    let mut errors = Vec::new();
+
+    for (src_dir, mod_name) in targets {
+        let mut owned_texts: Vec<String> = vec![mod_name.clone()];
+        let (pak_files, _) = inspect_ue_pak_files(&src_dir);
+        for rel in pak_files {
+            if let Some(stem) = Path::new(&rel)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .and_then(pak_stem)
+            {
+                owned_texts.push(stem);
+            }
+        }
+        let text_refs: Vec<&str> = owned_texts.iter().map(String::as_str).collect();
+        let (matched, _) = crate::roster::match_character_for_mod(
+            &game.id,
+            roster_cache.as_ref(),
+            &existing_chars,
+            &text_refs,
+            prefer_en,
+        );
+        let trimmed = matched.trim();
+        if trimmed.is_empty() || trimmed == "其他" || trimmed.eq_ignore_ascii_case("Others") {
+            skipped_count += 1;
+            continue;
+        }
+        if !is_safe_segment(trimmed) {
+            skipped_count += 1;
+            continue;
+        }
+        let char_dir = base.join(trimmed);
+        if !is_inside(&base, &char_dir) {
+            skipped_count += 1;
+            continue;
+        }
+
+        let same_as_char_dir = src_dir
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.eq_ignore_ascii_case(trimmed))
+            .unwrap_or(false)
+            || crate::library::is_same_or_descendant(&src_dir, &char_dir);
+
+        if same_as_char_dir {
+            let mut tmp_dir = base.join(format!(".moddeck_cat_tmp_{}", std::process::id()));
+            let mut idx = 1usize;
+            while tmp_dir.exists() {
+                tmp_dir = base.join(format!(".moddeck_cat_tmp_{}_{}", std::process::id(), idx));
+                idx += 1;
+            }
+            if let Err(err) = fs::rename(&src_dir, &tmp_dir) {
+                errors.push(format!("{mod_name}: {err}"));
+                continue;
+            }
+            if let Err(err) = fs::create_dir_all(&char_dir) {
+                let _ = fs::rename(&tmp_dir, &src_dir);
+                errors.push(format!("{mod_name}: {err}"));
+                continue;
+            }
+            let dst = char_dir.join(&mod_name);
+            match move_dir_or_copy(&tmp_dir, &dst) {
+                Ok(()) => {
+                    moves.push(AutoCategorizeMove {
+                        mod_name: mod_name.clone(),
+                        target_character: trimmed.to_string(),
+                    });
+                }
+                Err(err) => {
+                    let _ = fs::remove_dir(&char_dir);
+                    let _ = fs::rename(&tmp_dir, &src_dir);
+                    errors.push(format!("{mod_name}: {err}"));
+                }
+            }
+            continue;
+        }
+
+        if let Err(err) = fs::create_dir_all(&char_dir) {
+            errors.push(format!("{mod_name}: {err}"));
+            continue;
+        }
+        let final_name = if char_dir.join(&mod_name).exists() {
+            unique_dir_name(&char_dir, &mod_name)
+        } else {
+            mod_name.clone()
+        };
+        let dst = char_dir.join(&final_name);
+        match move_dir_or_copy(&src_dir, &dst) {
+            Ok(()) => {
+                moves.push(AutoCategorizeMove {
+                    mod_name: final_name,
+                    target_character: trimmed.to_string(),
+                });
+            }
+            Err(err) => errors.push(format!("{mod_name}: {err}")),
+        }
+    }
+
+    AutoCategorizeResult {
+        ok: errors.is_empty(),
+        moved_count: moves.len(),
+        skipped_count,
+        moves,
+        error: if errors.is_empty() {
+            None
+        } else {
+            Some(errors.join("; "))
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1062,5 +1242,114 @@ mod tests {
         assert!(!is_ue_mod_enabled(&flat));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn auto_categorizes_flat_silver_palace_mods_and_leaves_unmatched() {
+        let root = make_temp_dir("autocat");
+        let base_dir = root.join("app");
+        let mods_dir = root.join("AuroraMods");
+        write_trio(&mods_dir.join("Ashley Cheongsam 1.0"), "ashley_100_P", false);
+        write_trio(&mods_dir.join("Feys_LovelyMaid_v1.1"), "Feys_LovelyMaid_100_P", false);
+        write_trio(&mods_dir.join("munin_lilia_mare_free_version"), "munin_100_P", false);
+        write_trio(&mods_dir.join("MysteryPack_01"), "mystery_99_P", false);
+
+        let game = builtin_games()
+            .into_iter()
+            .find(|g| g.id == "silver-palace")
+            .unwrap();
+        let mut settings = default_settings();
+        settings.ui.language = "zh-CN".to_string();
+        let gs = GameSettings {
+            mods_path: mods_dir.to_string_lossy().to_string(),
+            engine: Some(ENGINE_UE_PAK.to_string()),
+            ..Default::default()
+        };
+        settings.games.insert(game.id.clone(), gs.clone());
+
+        let res = auto_categorize_uncategorized_mods(
+            &base_dir,
+            &game,
+            &gs,
+            &MetadataStore::default(),
+            &settings,
+        );
+        assert!(res.ok, "{:?}", res.error);
+        assert_eq!(res.moved_count, 3);
+        assert_eq!(res.skipped_count, 1);
+        assert!(mods_dir.join("厄什栗").join("Ashley Cheongsam 1.0").is_dir());
+        assert!(mods_dir.join("菲斯").join("Feys_LovelyMaid_v1.1").is_dir());
+        assert!(mods_dir.join("穆宁").join("munin_lilia_mare_free_version").is_dir());
+        assert!(mods_dir.join("MysteryPack_01").is_dir());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn auto_categorize_handles_flat_mod_named_same_as_character() {
+        let game = builtin_games()
+            .into_iter()
+            .find(|g| g.id == "silver-palace")
+            .unwrap();
+
+        // Case 1: English locale -> AuroraMods/Cordelia -> AuroraMods/Cordelia/Cordelia
+        let root_en = make_temp_dir("autocat-same-en");
+        let base_en = root_en.join("app");
+        let mods_en = root_en.join("AuroraMods");
+        write_trio(&mods_en.join("Cordelia"), "Cordelia_99_P", false);
+        let mut settings_en = default_settings();
+        settings_en.ui.language = "en-US".to_string();
+        let gs_en = GameSettings {
+            mods_path: mods_en.to_string_lossy().to_string(),
+            engine: Some(ENGINE_UE_PAK.to_string()),
+            ..Default::default()
+        };
+        settings_en.games.insert(game.id.clone(), gs_en.clone());
+
+        let res_en = auto_categorize_uncategorized_mods(
+            &base_en,
+            &game,
+            &gs_en,
+            &MetadataStore::default(),
+            &settings_en,
+        );
+        assert!(res_en.ok, "{:?}", res_en.error);
+        assert_eq!(res_en.moved_count, 1);
+        assert!(mods_en
+            .join("Cordelia")
+            .join("Cordelia")
+            .join("Cordelia_99_P.pak")
+            .is_file());
+        let _ = fs::remove_dir_all(&root_en);
+
+        // Case 2: Chinese locale -> AuroraMods/红蔷薇 -> AuroraMods/红蔷薇/红蔷薇
+        let root_zh = make_temp_dir("autocat-same-zh");
+        let base_zh = root_zh.join("app");
+        let mods_zh = root_zh.join("AuroraMods");
+        write_trio(&mods_zh.join("红蔷薇"), "Rosy_99_P", false);
+        let mut settings_zh = default_settings();
+        settings_zh.ui.language = "zh-CN".to_string();
+        let gs_zh = GameSettings {
+            mods_path: mods_zh.to_string_lossy().to_string(),
+            engine: Some(ENGINE_UE_PAK.to_string()),
+            ..Default::default()
+        };
+        settings_zh.games.insert(game.id.clone(), gs_zh.clone());
+
+        let res_zh = auto_categorize_uncategorized_mods(
+            &base_zh,
+            &game,
+            &gs_zh,
+            &MetadataStore::default(),
+            &settings_zh,
+        );
+        assert!(res_zh.ok, "{:?}", res_zh.error);
+        assert_eq!(res_zh.moved_count, 1);
+        assert!(mods_zh
+            .join("红蔷薇")
+            .join("红蔷薇")
+            .join("Rosy_99_P.pak")
+            .is_file());
+        let _ = fs::remove_dir_all(&root_zh);
     }
 }

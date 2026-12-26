@@ -26,13 +26,14 @@ use metadata::{
     save_metadata, set_character_meta,
 };
 use models::{
-    AppInfo, AutoDetectPathsResult, Bootstrap, CharacterHashConflict, CharacterMeta,
-    ClearShaderCacheResult, ConfigBundleInspection, CreateCharacterInput, CustomGameMutationResult,
-    D3dxSyncStatus, EnvironmentCheck, ExportPresetResult, GameConflictAuditReport, GameSettings,
-    GameSnapshot, HotkeyResult, ImportCommitRequest, ImportConfigBundleOptions,
-    ImportConfigBundleResult, ImportParseRequest, ImportParseResult, ImportPresetsResult,
-    ImportRequest, ImportResult, ImportRosterResult, InstallModeInfo, LegacyCleanupResult,
-    MetadataStore, ModDetails, ModInfo, ModStaticAnalysis, ModVariantPreset, OnlyConfiguredResult,
+    AppInfo, AutoCategorizeResult, AutoDetectPathsResult, Bootstrap, CharacterHashConflict,
+    CharacterMeta, ClearShaderCacheResult, ConfigBundleInspection, CreateCharacterInput,
+    CustomGameMutationResult, D3dxSyncStatus, EnvironmentCheck, ExportPresetResult,
+    GameConflictAuditReport, GameSettings, GameSnapshot, HotkeyResult, ImportCommitRequest,
+    ImportConfigBundleOptions, ImportConfigBundleResult, ImportParseRequest, ImportParseResult,
+    ImportPresetsResult, ImportRequest, ImportResult, ImportRosterResult, InstallModeInfo,
+    MetadataStore, ModDetails, ModDocReadResult, ModInfo, ModStaticAnalysis, ModVariantPreset,
+    NormalizeCharacterFoldersResult, OnlyConfiguredResult,
     PruneBackupsResult, RosterPreset, RosterSchemeImportInspection, RosterSyncResult,
     RosterSyncStatus, SaveModPresetOptions, SaveModPresetResult, SaveRosterPresetInput, Settings,
     SimpleResult, StateChangedEvent, StorageOverview, SyncAutoSaveIntervalResult, ToggleResult,
@@ -2348,15 +2349,44 @@ async fn install_app_update(
     Ok(res)
 }
 
+fn validate_external_http_url(url: &str) -> Result<&str, &'static str> {
+    let trimmed = url.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let rest = if let Some(r) = lower.strip_prefix("https://") {
+        r
+    } else if let Some(r) = lower.strip_prefix("http://") {
+        r
+    } else {
+        return Err("Unsupported external URL");
+    };
+    if rest.is_empty()
+        || !rest
+            .chars()
+            .next()
+            .map(|c| c.is_ascii_alphanumeric())
+            .unwrap_or(false)
+    {
+        return Err("Invalid external URL host");
+    }
+    if trimmed.chars().any(|c| {
+        c.is_whitespace() || c.is_control() || matches!(c, '"' | '\'' | '`' | '<' | '>')
+    }) {
+        return Err("Unsafe characters in external URL");
+    }
+    Ok(trimmed)
+}
+
 #[tauri::command]
 fn open_external_url(url: String) -> SimpleResult {
-    let trimmed = url.trim();
-    if !trimmed.starts_with("https://github.com/yuzhoujun/ModDeck") {
-        return SimpleResult {
-            ok: false,
-            error: Some("Unsupported external URL".to_string()),
-        };
-    }
+    let trimmed = match validate_external_http_url(&url) {
+        Ok(u) => u,
+        Err(msg) => {
+            return SimpleResult {
+                ok: false,
+                error: Some(msg.to_string()),
+            };
+        }
+    };
     #[cfg(windows)]
     {
         use std::ffi::OsStr;
@@ -2657,7 +2687,13 @@ async fn import_commit(
     .map_err(|e| format!("Import commit panicked: {e}"))??;
 
     mark_internal_fs_mutation();
-    emit_state_changed(&app, Some(&game_id), None);
+    if res.affected_games.is_empty() {
+        emit_state_changed(&app, Some(&game_id), None);
+    } else {
+        for gid in &res.affected_games {
+            emit_state_changed(&app, Some(gid), None);
+        }
+    }
     Ok(res)
 }
 
@@ -2701,7 +2737,13 @@ async fn import_run(
     .map_err(|e| format!("Import failed: {e}"))??;
 
     mark_internal_fs_mutation();
-    emit_state_changed(&app, Some(&game_id), None);
+    if res.affected_games.is_empty() {
+        emit_state_changed(&app, Some(&game_id), None);
+    } else {
+        for gid in &res.affected_games {
+            emit_state_changed(&app, Some(gid), None);
+        }
+    }
     Ok(res)
 }
 
@@ -2740,9 +2782,209 @@ fn prune_mod_backups(state: State<'_, AppState>, older_than_days: i64) -> PruneB
 }
 
 #[tauri::command]
-fn clean_legacy_electron_data(state: State<'_, AppState>) -> LegacyCleanupResult {
+fn auto_categorize_ue_mods(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    game_id: String,
+) -> AutoCategorizeResult {
     let guard = state.0.lock().expect("state lock");
-    storage::clean_legacy_electron_data(&guard.base_dir)
+    let Some(game) = get_game(&guard.settings, &game_id) else {
+        return AutoCategorizeResult {
+            ok: false,
+            moved_count: 0,
+            skipped_count: 0,
+            moves: Vec::new(),
+            error: Some(format!("Unknown game: {game_id}")),
+        };
+    };
+    let gs = guard.settings.games.get(&game.id).cloned().unwrap_or_default();
+    let res = ue_pak::auto_categorize_uncategorized_mods(
+        &guard.base_dir,
+        &game,
+        &gs,
+        &guard.metadata,
+        &guard.settings,
+    );
+    drop(guard);
+    if res.moved_count > 0 {
+        emit_state_changed(&app, Some(&game_id), None);
+    }
+    res
+}
+
+#[tauri::command]
+fn normalize_character_folders(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    game_id: String,
+    target_locale: String,
+) -> NormalizeCharacterFoldersResult {
+    mark_internal_fs_mutation();
+    let mut guard = state.0.lock().expect("state lock");
+    let Some(game) = get_game(&guard.settings, &game_id) else {
+        return NormalizeCharacterFoldersResult {
+            ok: false,
+            renamed_count: 0,
+            merged_count: 0,
+            skipped_count: 0,
+            renames: Vec::new(),
+            error: Some(format!("Unknown game: {game_id}")),
+        };
+    };
+    let gs = guard.settings.games.get(&game.id).cloned().unwrap_or_default();
+    let base_dir = guard.base_dir.clone();
+    let InnerState {
+        metadata, settings, ..
+    } = &mut *guard;
+    let res = library::normalize_game_character_folders(
+        &base_dir,
+        &game,
+        &gs,
+        metadata,
+        settings,
+        &target_locale,
+    );
+    drop(guard);
+    mark_internal_fs_mutation();
+    if res.renamed_count > 0 {
+        emit_state_changed(&app, Some(&game_id), None);
+    }
+    res
+}
+
+#[tauri::command]
+fn read_mod_doc_file(
+    state: State<'_, AppState>,
+    game_id: String,
+    character_folder: String,
+    mod_folder: String,
+    relative_path: String,
+) -> ModDocReadResult {
+    use std::io::Read;
+    const MAX_DOC_BYTES: usize = 256 * 1024;
+
+    let guard = state.0.lock().expect("state lock");
+    let Some(game) = get_game(&guard.settings, &game_id) else {
+        return ModDocReadResult {
+            ok: false,
+            file_name: relative_path,
+            content: String::new(),
+            truncated: false,
+            error: Some(format!("Unknown game: {game_id}")),
+        };
+    };
+    let gs = guard.settings.games.get(&game.id).cloned().unwrap_or_default();
+    let mods_path = Path::new(&gs.mods_path);
+    if !mods_path.is_dir() {
+        return ModDocReadResult {
+            ok: false,
+            file_name: relative_path,
+            content: String::new(),
+            truncated: false,
+            error: Some("Mods directory does not exist".to_string()),
+        };
+    }
+
+    let mod_dir_res = if games::effective_game_engine(&game, Some(&gs)) == models::ENGINE_UE_PAK {
+        ue_pak::resolve_ue_mod_dir(mods_path, &character_folder, &mod_folder)
+    } else {
+        library::resolve_mod_target_dir(mods_path, &character_folder, &mod_folder)
+    };
+    let mod_dir = match mod_dir_res {
+        Ok(p) => p,
+        Err(err) => {
+            return ModDocReadResult {
+                ok: false,
+                file_name: relative_path,
+                content: String::new(),
+                truncated: false,
+                error: Some(err),
+            };
+        }
+    };
+
+    let clean_rel = relative_path.trim().replace('\\', "/");
+    if clean_rel.is_empty()
+        || clean_rel.starts_with('/')
+        || clean_rel.split('/').any(|seg| seg == "..")
+    {
+        return ModDocReadResult {
+            ok: false,
+            file_name: relative_path,
+            content: String::new(),
+            truncated: false,
+            error: Some("Invalid document path".to_string()),
+        };
+    }
+    let lower = clean_rel.to_ascii_lowercase();
+    if !lower.ends_with(".txt") && !lower.ends_with(".md") {
+        return ModDocReadResult {
+            ok: false,
+            file_name: relative_path,
+            content: String::new(),
+            truncated: false,
+            error: Some("Only .txt and .md files can be previewed".to_string()),
+        };
+    }
+    let target = mod_dir.join(&clean_rel);
+    if !library::is_inside(&mod_dir, &target) || !target.is_file() {
+        return ModDocReadResult {
+            ok: false,
+            file_name: relative_path,
+            content: String::new(),
+            truncated: false,
+            error: Some("Document file not found".to_string()),
+        };
+    }
+
+    let mut file = match fs::File::open(&target) {
+        Ok(f) => f,
+        Err(err) => {
+            return ModDocReadResult {
+                ok: false,
+                file_name: relative_path,
+                content: String::new(),
+                truncated: false,
+                error: Some(format!("Failed to open document: {err}")),
+            };
+        }
+    };
+    let mut buf = Vec::new();
+    let mut limited = file.by_ref().take((MAX_DOC_BYTES + 1) as u64);
+    if let Err(err) = limited.read_to_end(&mut buf) {
+        return ModDocReadResult {
+            ok: false,
+            file_name: relative_path,
+            content: String::new(),
+            truncated: false,
+            error: Some(format!("Failed to read document: {err}")),
+        };
+    }
+    let truncated = buf.len() > MAX_DOC_BYTES;
+    if truncated {
+        buf.truncate(MAX_DOC_BYTES);
+    }
+
+    let content = match std::str::from_utf8(&buf) {
+        Ok(s) => s.strip_prefix('\u{FEFF}').unwrap_or(s).to_string(),
+        Err(_) => {
+            let (decoded, _, _) = encoding_rs::GB18030.decode(&buf);
+            decoded.into_owned()
+        }
+    };
+    let file_name = target
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(&clean_rel)
+        .to_string();
+
+    ModDocReadResult {
+        ok: true,
+        file_name,
+        content,
+        truncated,
+        error: None,
+    }
 }
 
 #[tauri::command]
@@ -4839,7 +5081,9 @@ pub fn run() {
             open_backup_folder,
             delete_mod_backup,
             prune_mod_backups,
-            clean_legacy_electron_data,
+            auto_categorize_ue_mods,
+            normalize_character_folders,
+            read_mod_doc_file,
             export_config_bundle,
             inspect_config_bundle,
             import_config_bundle,
@@ -4928,5 +5172,25 @@ mod tests {
         assert!(resolve_mod_ini_file_path(&mods_dir, "Perlica", "ModA", "tool.exe").is_err());
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn validate_external_http_url_allows_http_and_blocks_unsafe() {
+        assert!(super::validate_external_http_url("https://www.patreon.com/c/taikispecial").is_ok());
+        assert!(super::validate_external_http_url("https://getaurora.moe/download").is_ok());
+        assert!(
+            super::validate_external_http_url(
+                "https://github.com/SpectrumQT/XXMI-Launcher/releases"
+            )
+            .is_ok()
+        );
+        assert!(super::validate_external_http_url("http://example.com/a?b=1&c=2").is_ok());
+
+        assert!(super::validate_external_http_url("file:///C:/Windows/System32/calc.exe").is_err());
+        assert!(super::validate_external_http_url("javascript:alert(1)").is_err());
+        assert!(super::validate_external_http_url("cmd.exe").is_err());
+        assert!(super::validate_external_http_url("https://example.com/a b").is_err());
+        assert!(super::validate_external_http_url("https://example.com/\"x").is_err());
+        assert!(super::validate_external_http_url("").is_err());
     }
 }

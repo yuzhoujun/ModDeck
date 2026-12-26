@@ -498,6 +498,8 @@ pub fn build_snapshot(
                 .and_then(|m| m.canonical_en_name.clone())
                 .or_else(|| crate::roster::find_canonical_en(&game.id, &folder, roster_cache.as_ref()))
                 .or_else(|| crate::roster::find_canonical_en(&game.id, &display_name, roster_cache.as_ref()));
+            let canonical_zh_name = crate::roster::find_canonical_zh(&game.id, &folder, roster_cache.as_ref())
+                .or_else(|| crate::roster::find_canonical_zh(&game.id, &display_name, roster_cache.as_ref()));
 
             let mut cover_url = meta
                 .and_then(|m| m.cover_file.as_ref())
@@ -523,7 +525,8 @@ pub fn build_snapshot(
                         || m.aliases.as_ref().map(|a| !a.is_empty()).unwrap_or(false)
                 })
                 .unwrap_or(false)
-                || canonical_en_name.is_some();
+                || canonical_en_name.is_some()
+                || canonical_zh_name.is_some();
 
             let order = meta
                 .and_then(|m| m.order)
@@ -551,6 +554,7 @@ pub fn build_snapshot(
                 display_name,
                 aliases,
                 canonical_en_name,
+                canonical_zh_name,
                 mod_count,
                 enabled_count,
                 hidden_count: mod_count.saturating_sub(enabled_count),
@@ -896,6 +900,7 @@ pub fn get_mod_details(
     let enabled = is_mod_effectively_enabled(&actual_folder, &mod_path);
     let preview_url = find_mod_preview(&mod_path).map(|p| asset_url(&p));
     let updated_at = mtime_ms(&mod_path);
+    let doc_files = crate::ue_pak::collect_doc_files(&mod_path);
 
     Ok(ModDetails {
         character_folder: character_folder.to_string(),
@@ -913,7 +918,11 @@ pub fn get_mod_details(
         pak_files: None,
         pak_missing_companions: None,
         mod_meta: None,
-        doc_files: None,
+        doc_files: if doc_files.is_empty() {
+            None
+        } else {
+            Some(doc_files)
+        },
         requires_restart: None,
     })
 }
@@ -1588,14 +1597,64 @@ pub fn unique_dir_name(parent: &Path, base_name: &str) -> String {
 }
 
 /// Recursively copies a directory tree from `src` to `dst` (which must not already exist).
+fn resolve_path_for_prefix_check(path: &Path) -> PathBuf {
+    if let Ok(canon) = fs::canonicalize(path) {
+        return canon;
+    }
+    let mut suffix = Vec::new();
+    let mut cursor = path;
+    while !cursor.exists() {
+        let Some(name) = cursor.file_name() else {
+            return path.to_path_buf();
+        };
+        suffix.push(name.to_os_string());
+        let Some(parent) = cursor.parent() else {
+            return path.to_path_buf();
+        };
+        cursor = parent;
+    }
+    let mut resolved = fs::canonicalize(cursor).unwrap_or_else(|_| cursor.to_path_buf());
+    for seg in suffix.into_iter().rev() {
+        resolved.push(seg);
+    }
+    resolved
+}
+
+pub fn is_same_or_descendant(parent: &Path, child: &Path) -> bool {
+    let p = resolve_path_for_prefix_check(parent);
+    let c = resolve_path_for_prefix_check(child);
+    #[cfg(windows)]
+    {
+        let p_norm = p.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase();
+        let c_norm = c.to_string_lossy().replace('/', "\\").trim_end_matches('\\').to_ascii_lowercase();
+        if p_norm.is_empty() || c_norm.is_empty() {
+            return false;
+        }
+        c_norm == p_norm
+            || c_norm
+                .strip_prefix(&p_norm)
+                .map(|rest| rest.starts_with('\\'))
+                .unwrap_or(false)
+    }
+    #[cfg(not(windows))]
+    {
+        c.starts_with(&p)
+    }
+}
+
 pub fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+    if is_same_or_descendant(src, dst) {
+        return Err("Cannot move or copy a directory into itself".to_string());
+    }
     if dst.exists() {
         return Err(format!("Destination already exists: {}", dst.display()));
     }
+    let entries: Vec<_> = fs::read_dir(src)
+        .map_err(|e| format!("Failed to read dir {}: {e}", src.display()))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("Dir entry error: {e}"))?;
     fs::create_dir_all(dst).map_err(|e| format!("Failed to create dir {}: {e}", dst.display()))?;
-    for entry in fs::read_dir(src).map_err(|e| format!("Failed to read dir {}: {e}", src.display()))?
-    {
-        let entry = entry.map_err(|e| format!("Dir entry error: {e}"))?;
+    for entry in entries {
         let file_type = entry
             .file_type()
             .map_err(|e| format!("File type error: {e}"))?;
@@ -1615,6 +1674,9 @@ pub fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
 
 /// Moves `src` to `dst`, falling back to recursive copy + remove across volumes.
 pub fn move_dir_or_copy(src: &Path, dst: &Path) -> Result<(), String> {
+    if is_same_or_descendant(src, dst) {
+        return Err("Cannot move or copy a directory into itself".to_string());
+    }
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to create parent dir {}: {e}", parent.display()))?;
@@ -1674,9 +1736,399 @@ pub fn scan_game_category_covers(mods_path: &Path) -> Vec<DiscoveredCategoryCove
     out
 }
 
+/// Renames/merges character folders under a game's Mods directory to match `target_locale`,
+/// migrating character metadata, ordering, recent mods, and preset references atomically.
+pub fn normalize_game_character_folders(
+    base_dir: &Path,
+    game: &GameDef,
+    game_settings: &GameSettings,
+    metadata: &mut MetadataStore,
+    settings: &mut Settings,
+    target_locale: &str,
+) -> crate::models::NormalizeCharacterFoldersResult {
+    use crate::models::{CharacterFolderRenameItem, NormalizeCharacterFoldersResult};
+
+    let mods_path = Path::new(&game_settings.mods_path);
+    if game_settings.mods_path.trim().is_empty() || !mods_path.is_dir() {
+        return NormalizeCharacterFoldersResult {
+            ok: false,
+            renamed_count: 0,
+            merged_count: 0,
+            skipped_count: 0,
+            renames: Vec::new(),
+            error: Some("Mods directory does not exist".to_string()),
+        };
+    }
+
+    let to_en = !target_locale.trim().to_ascii_lowercase().starts_with("zh");
+    let is_ue_pak =
+        crate::games::effective_game_engine(game, Some(game_settings)) == crate::models::ENGINE_UE_PAK;
+    let roster_cache = crate::roster::load_roster_cache(base_dir);
+    let base = resolve_character_base(mods_path);
+
+    let mut candidates: Vec<(PathBuf, String)> = Vec::new();
+    if let Ok(entries) = fs::read_dir(&base) {
+        for entry in entries.flatten() {
+            let dir_path = entry.path();
+            if !dir_path.is_dir() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            if is_legacy_container(&name)
+                || is_ignored_sandbox_dir(&name, &settings.ui.ignored_mod_dirs)
+            {
+                continue;
+            }
+            if is_ue_pak && crate::ue_pak::dir_has_direct_pak_files(&dir_path) {
+                continue;
+            }
+            candidates.push((dir_path, name));
+        }
+    }
+    candidates.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+
+    let mut renames: Vec<CharacterFolderRenameItem> = Vec::new();
+    let mut skipped_count = 0usize;
+    let mut errors: Vec<String> = Vec::new();
+
+    for (idx, (src_dir, old_name)) in candidates.into_iter().enumerate() {
+        let display_hint = crate::metadata::get_character_meta(metadata, &game.id, &old_name)
+            .and_then(|m| m.display_name.clone())
+            .filter(|s| !s.trim().is_empty());
+
+        let lookup = |key: &str| {
+            if to_en {
+                crate::roster::find_canonical_en(&game.id, key, roster_cache.as_ref())
+            } else {
+                crate::roster::find_canonical_zh(&game.id, key, roster_cache.as_ref())
+            }
+        };
+
+        let target_opt = lookup(&old_name)
+            .or_else(|| display_hint.as_deref().and_then(lookup));
+        let Some(target_raw) = target_opt else {
+            skipped_count += 1;
+            continue;
+        };
+        let target = target_raw.trim().to_string();
+        if target.is_empty() || !is_safe_segment(&target) || target == old_name {
+            skipped_count += 1;
+            continue;
+        }
+        let dst_dir = base.join(&target);
+        if !is_inside(&base, &dst_dir) {
+            skipped_count += 1;
+            continue;
+        }
+
+        let merged = if old_name.eq_ignore_ascii_case(&target) {
+            // Case-only rename on Windows needs a temporary sibling hop.
+            let mut tmp_dir = base.join(format!(".moddeck_norm_tmp_{}_{}", std::process::id(), idx));
+            let mut suffix = 1usize;
+            while tmp_dir.exists() {
+                tmp_dir = base.join(format!(
+                    ".moddeck_norm_tmp_{}_{}_{}",
+                    std::process::id(),
+                    idx,
+                    suffix
+                ));
+                suffix += 1;
+            }
+            if let Err(err) = fs::rename(&src_dir, &tmp_dir) {
+                errors.push(format!("{old_name} -> {target}: {err}"));
+                continue;
+            }
+            if let Err(err) = fs::rename(&tmp_dir, &dst_dir) {
+                let _ = fs::rename(&tmp_dir, &src_dir);
+                errors.push(format!("{old_name} -> {target}: {err}"));
+                continue;
+            }
+            false
+        } else if dst_dir.is_dir() {
+            // Merge source children into existing destination folder safely.
+            let mut had_err = false;
+            let entries: Vec<_> = match fs::read_dir(&src_dir) {
+                Ok(rd) => rd.flatten().collect(),
+                Err(err) => {
+                    errors.push(format!("{old_name} -> {target}: {err}"));
+                    continue;
+                }
+            };
+            for entry in entries {
+                let child_path = entry.path();
+                let Some(child_name) = entry.file_name().to_str().map(str::to_string) else {
+                    continue;
+                };
+                if child_path.is_dir() {
+                    let final_child = if dst_dir.join(&child_name).exists() {
+                        unique_dir_name(&dst_dir, &child_name)
+                    } else {
+                        child_name
+                    };
+                    if let Err(err) = move_dir_or_copy(&child_path, &dst_dir.join(&final_child)) {
+                        errors.push(format!("{old_name}/{final_child}: {err}"));
+                        had_err = true;
+                        break;
+                    }
+                } else if child_path.is_file() {
+                    let target_file = dst_dir.join(&child_name);
+                    if !target_file.exists() {
+                        if fs::rename(&child_path, &target_file).is_err() {
+                            if let Err(err) = fs::copy(&child_path, &target_file) {
+                                errors.push(format!("{old_name}/{child_name}: {err}"));
+                                had_err = true;
+                                break;
+                            }
+                            let _ = fs::remove_file(&child_path);
+                        }
+                    } else {
+                        let _ = fs::remove_file(&child_path);
+                    }
+                }
+            }
+            if had_err {
+                continue;
+            }
+            let _ = fs::remove_dir(&src_dir);
+            true
+        } else {
+            if let Err(err) = move_dir_or_copy(&src_dir, &dst_dir) {
+                errors.push(format!("{old_name} -> {target}: {err}"));
+                continue;
+            }
+            false
+        };
+
+        // 1. Migrate character metadata
+        if let Some(game_meta) = metadata.games.get_mut(&game.id) {
+            if let Some(mut old_meta) = game_meta.remove(&old_name) {
+                if old_meta
+                    .display_name
+                    .as_deref()
+                    .map(|d| d == old_name)
+                    .unwrap_or(false)
+                {
+                    old_meta.display_name = None;
+                }
+                if let Some(existing) = game_meta.get_mut(&target) {
+                    if existing.select_mode.is_none() {
+                        existing.select_mode = old_meta.select_mode;
+                    }
+                    if existing.cover_file.is_none() {
+                        existing.cover_file = old_meta.cover_file;
+                    }
+                    if existing.order.is_none() {
+                        existing.order = old_meta.order;
+                    }
+                    if existing.note.is_none() {
+                        existing.note = old_meta.note;
+                    }
+                    if existing.kind.is_none() {
+                        existing.kind = old_meta.kind;
+                    }
+                    if existing.canonical_en_name.is_none() {
+                        existing.canonical_en_name = old_meta.canonical_en_name;
+                    }
+                } else {
+                    game_meta.insert(target.clone(), old_meta);
+                }
+            }
+        }
+
+        // 2. Migrate character_orders
+        if let Some(order) = settings.character_orders.get_mut(&game.id) {
+            let mut next_order = Vec::with_capacity(order.len());
+            let mut seen = HashSet::new();
+            for item in order.drain(..) {
+                let mapped = if item == old_name { target.clone() } else { item };
+                if seen.insert(mapped.clone()) {
+                    next_order.push(mapped);
+                }
+            }
+            *order = next_order;
+        }
+
+        // 3. Migrate mod_orders
+        let old_mod_key = format!("{}:{old_name}", game.id);
+        if let Some(old_list) = settings.mod_orders.remove(&old_mod_key) {
+            let new_mod_key = format!("{}:{target}", game.id);
+            let entry = settings.mod_orders.entry(new_mod_key).or_default();
+            let mut seen: HashSet<String> = entry.iter().cloned().collect();
+            for item in old_list {
+                if seen.insert(item.clone()) {
+                    entry.push(item);
+                }
+            }
+        }
+
+        // 4. Migrate recent_mods
+        for rec in &mut settings.recent_mods {
+            if rec.game_id == game.id && rec.character_folder == old_name {
+                rec.character_folder = target.clone();
+            }
+        }
+
+        // 5. Migrate presets
+        crate::presets::rename_character_in_presets(base_dir, &game.id, &old_name, &target);
+
+        renames.push(CharacterFolderRenameItem {
+            from: old_name,
+            to: target,
+            merged,
+        });
+    }
+
+    if !renames.is_empty() {
+        let _ = crate::metadata::save_metadata(base_dir, metadata);
+        let _ = crate::settings::save_settings_atomic(base_dir, settings);
+    }
+
+    let merged_count = renames.iter().filter(|r| r.merged).count();
+    NormalizeCharacterFoldersResult {
+        ok: errors.is_empty(),
+        renamed_count: renames.len(),
+        merged_count,
+        skipped_count,
+        renames,
+        error: if errors.is_empty() {
+            None
+        } else {
+            Some(errors.join("; "))
+        },
+    }
+}
+
 #[cfg(test)]
 mod stage1_tests {
     use super::*;
+
+    #[test]
+    fn normalizes_character_folders_with_merge_and_metadata_migration() {
+        let root = std::env::temp_dir().join(format!("moddeck-norm-chars-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let base_dir = root.join("data");
+        let mods_dir = root.join("AuroraMods");
+        fs::create_dir_all(mods_dir.join("Alf").join("ModAlf")).unwrap();
+        fs::write(mods_dir.join("Alf").join("ModAlf").join("a_P.pak"), b"pak").unwrap();
+        fs::create_dir_all(mods_dir.join("Ashley").join("ModAshley")).unwrap();
+        fs::write(mods_dir.join("Ashley").join("ModAshley").join("b_P.pak"), b"pak").unwrap();
+
+        let game = crate::games::builtin_games()
+            .into_iter()
+            .find(|g| g.id == "silver-palace")
+            .unwrap();
+        let mut settings = crate::settings::default_settings();
+        let gs = GameSettings {
+            mods_path: mods_dir.to_string_lossy().to_string(),
+            engine: Some(crate::models::ENGINE_UE_PAK.to_string()),
+            ..Default::default()
+        };
+        settings.games.insert(game.id.clone(), gs.clone());
+        settings
+            .character_orders
+            .insert(game.id.clone(), vec!["Alf".to_string(), "Ashley".to_string()]);
+        settings
+            .mod_orders
+            .insert("silver-palace:Alf".to_string(), vec!["ModAlf".to_string()]);
+        settings.recent_mods.push(crate::models::RecentMod {
+            game_id: game.id.clone(),
+            character_folder: "Alf".to_string(),
+            mod_folder: "ModAlf".to_string(),
+            name: "ModAlf".to_string(),
+            at: 1.0,
+        });
+
+        let mut metadata = MetadataStore::default();
+        crate::metadata::set_character_meta(
+            &mut metadata,
+            &game.id,
+            "Alf",
+            CharacterMeta {
+                select_mode: Some("single".to_string()),
+                ..Default::default()
+            },
+        );
+        let mut assignments = HashMap::new();
+        assignments.insert(
+            "Alf".to_string(),
+            crate::models::CharacterModAssignment {
+                mod_name: Some("ModAlf".to_string()),
+                preset_id: None,
+                mods: None,
+            },
+        );
+        let _ = crate::presets::save_roster_preset(
+            &base_dir,
+            &game.id,
+            &crate::models::SaveRosterPresetInput {
+                name: "S1".to_string(),
+                assignments,
+            },
+        );
+
+        let zh_res = normalize_game_character_folders(
+            &base_dir,
+            &game,
+            &gs,
+            &mut metadata,
+            &mut settings,
+            "zh-CN",
+        );
+        assert!(zh_res.ok, "{:?}", zh_res.error);
+        assert_eq!(zh_res.renamed_count, 2);
+        assert!(mods_dir.join("阿芙").join("ModAlf").join("a_P.pak").is_file());
+        assert!(mods_dir.join("厄什栗").join("ModAshley").join("b_P.pak").is_file());
+        assert_eq!(
+            metadata.games["silver-palace"]["阿芙"].select_mode.as_deref(),
+            Some("single")
+        );
+        assert_eq!(settings.character_orders["silver-palace"], vec!["阿芙", "厄什栗"]);
+        assert_eq!(settings.mod_orders["silver-palace:阿芙"], vec!["ModAlf"]);
+        assert_eq!(settings.recent_mods[0].character_folder, "阿芙");
+        let saved_presets = crate::presets::get_roster_presets(&base_dir, &game.id);
+        assert!(saved_presets[0].assignments.contains_key("阿芙"));
+
+        // Now test merge case (ZH -> EN when both 红蔷薇 and Rosy exist)
+        fs::create_dir_all(mods_dir.join("红蔷薇").join("ModA")).unwrap();
+        fs::write(mods_dir.join("红蔷薇").join("ModA").join("a_P.pak"), b"pak").unwrap();
+        fs::create_dir_all(mods_dir.join("Rosy").join("ModB")).unwrap();
+        fs::write(mods_dir.join("Rosy").join("ModB").join("b_P.pak"), b"pak").unwrap();
+
+        let en_res = normalize_game_character_folders(
+            &base_dir,
+            &game,
+            &gs,
+            &mut metadata,
+            &mut settings,
+            "en-US",
+        );
+        assert!(en_res.ok, "{:?}", en_res.error);
+        assert_eq!(en_res.merged_count, 1);
+        assert!(!mods_dir.join("红蔷薇").exists());
+        assert!(mods_dir.join("Rosy").join("ModA").join("a_P.pak").is_file());
+        assert!(mods_dir.join("Rosy").join("ModB").join("b_P.pak").is_file());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rejects_recursive_copy_and_move_into_self() {
+        let root = std::env::temp_dir().join(format!("moddeck-self-copy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let src = root.join("Cordelia");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("mod.ini"), "[Constants]\n").unwrap();
+
+        let nested = src.join("Cordelia");
+        assert!(copy_dir_recursive(&src, &nested).is_err());
+        assert!(move_dir_or_copy(&src, &nested).is_err());
+        assert!(!nested.exists());
+        assert!(src.join("mod.ini").is_file());
+
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn snapshot_resolves_electron_relative_cover_and_utility_kind() {

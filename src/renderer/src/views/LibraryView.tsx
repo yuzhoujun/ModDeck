@@ -10,6 +10,7 @@ import { getEffectiveGameEngine, getEffectiveLoaderLabel, isUtilityCategory } fr
 import { CharacterCard } from '../components/CharacterCard'
 import { Icon } from '../components/Icon'
 import { ImportDropdown } from '../components/ImportDropdown'
+import { Modal } from '../components/Modal'
 import { useI18n, getLocaleCharacterName, getLocaleGameName, getLocaleGameShortName } from '../i18n'
 
 function shortPath(value: string): string {
@@ -42,7 +43,8 @@ export function LibraryView({
   activeConflictCount = 0,
   isConfiguredFilterActive,
   auroraRoot,
-  onDisableConfiguredFilter
+  onDisableConfiguredFilter,
+  onNormalizeFolders
 }: {
   auroraRoot?: string
   game: GameDef
@@ -72,9 +74,32 @@ export function LibraryView({
   activeConflictCount?: number
   isConfiguredFilterActive?: boolean
   onDisableConfiguredFilter?: () => void
+  onNormalizeFolders?: (targetLocale: string) => Promise<void>
 }) {
   const { t, effectiveLocale } = useI18n()
   const [dragFolder, setDragFolder] = useState<string | null>(null)
+  const [showNormalizeModal, setShowNormalizeModal] = useState(false)
+  const [normalizing, setNormalizing] = useState(false)
+
+  const folderNormPlan = useMemo(() => {
+    const isZh = effectiveLocale === 'zh-CN'
+    const allFolders = snapshot.characters
+      .filter((c) => !c.isVirtual && c.folder !== '_uncategorized')
+      .map((c) => c.folder)
+    const items: Array<{ from: string; to: string; willMerge: boolean }> = []
+    for (const c of snapshot.characters) {
+      if (c.isVirtual || c.folder === '_uncategorized') continue
+      const target = (isZh ? c.canonicalZhName : c.canonicalEnName)?.trim()
+      if (!target || target === c.folder) continue
+      const willMerge =
+        c.folder.toLowerCase() !== target.toLowerCase() &&
+        allFolders.some(
+          (f) => f !== c.folder && f.toLowerCase() === target.toLowerCase()
+        )
+      items.push({ from: c.folder, to: target, willMerge })
+    }
+    return items
+  }, [effectiveLocale, snapshot.characters])
 
   const { charCount, utilCount } = useMemo(() => {
     let chars = 0
@@ -290,6 +315,28 @@ export function LibraryView({
                 {t('audit.hiddenCategoryConflicts', { count: hiddenConflictCount })}
               </button>
             ) : null}
+            {folderNormPlan.length > 0 && onNormalizeFolders ? (
+              <button
+                type="button"
+                className="folder-norm-hint-chip"
+                onClick={() => setShowNormalizeModal(true)}
+                title={t('library.normalizeFoldersTooltip', {
+                  preview: folderNormPlan
+                    .slice(0, 5)
+                    .map((item) => `${item.from} → ${item.to}`)
+                    .join(', ')
+                })}
+              >
+                <Icon name="refresh" size={13} />
+                {t('library.normalizeFoldersBtn', {
+                  lang:
+                    effectiveLocale === 'zh-CN'
+                      ? t('library.langZhShort')
+                      : t('library.langEnShort'),
+                  count: folderNormPlan.length
+                })}
+              </button>
+            ) : null}
             <button
               className="path-chip"
               title={snapshot.settings.modsPath}
@@ -357,6 +404,68 @@ export function LibraryView({
           )}
         </>
       )}
+
+      {showNormalizeModal && onNormalizeFolders ? (
+        <Modal
+          title={t('library.normalizeModalTitle', {
+            lang:
+              effectiveLocale === 'zh-CN'
+                ? t('library.langZhShort')
+                : t('library.langEnShort')
+          })}
+          onClose={() => {
+            if (!normalizing) setShowNormalizeModal(false)
+          }}
+          width={520}
+          footer={
+            <>
+              <button
+                type="button"
+                className="btn ghost"
+                onClick={() => setShowNormalizeModal(false)}
+                disabled={normalizing}
+              >
+                {t('common.cancel')}
+              </button>
+              <button
+                type="button"
+                className="btn primary"
+                disabled={normalizing}
+                onClick={async () => {
+                  setNormalizing(true)
+                  try {
+                    await onNormalizeFolders(effectiveLocale)
+                    setShowNormalizeModal(false)
+                  } finally {
+                    setNormalizing(false)
+                  }
+                }}
+              >
+                <Icon name="check" size={15} />
+                {normalizing
+                  ? t('library.normalizeRunning')
+                  : t('library.normalizeConfirmBtn', { count: folderNormPlan.length })}
+              </button>
+            </>
+          }
+        >
+          <p className="muted small" style={{ marginTop: 0 }}>
+            {t('library.normalizeModalDesc')}
+          </p>
+          <div className="norm-folder-list">
+            {folderNormPlan.map((item) => (
+              <div key={item.from} className="norm-folder-item">
+                <code>{item.from}</code>
+                <span className="muted">→</span>
+                <code className="norm-target">{item.to}</code>
+                {item.willMerge ? (
+                  <span className="tag warn">{t('library.normalizeMergeBadge')}</span>
+                ) : null}
+              </div>
+            ))}
+          </div>
+        </Modal>
+      ) : null}
     </div>
   )
 }

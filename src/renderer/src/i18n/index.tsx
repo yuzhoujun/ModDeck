@@ -163,6 +163,12 @@ export function getLocaleCharacterName(char: CharacterInfo, effectiveLocale: str
     return effectiveLocale === 'zh-CN' ? '未归类' : 'Uncategorized'
   }
   if (effectiveLocale === 'zh-CN') {
+    if (char.displayName && char.displayName !== char.folder) {
+      return char.displayName
+    }
+    if (char.canonicalZhName && char.canonicalZhName.trim()) {
+      return char.canonicalZhName.trim()
+    }
     return char.displayName || char.folder
   }
   // In English / international locale:

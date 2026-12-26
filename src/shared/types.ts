@@ -221,6 +221,7 @@ export interface CharacterInfo {
   displayName: string
   aliases: string[]
   canonicalEnName?: string
+  canonicalZhName?: string
   modCount: number
   enabledCount: number
   hiddenCount: number
@@ -336,6 +337,16 @@ export interface ImportRequest {
   passwords?: Record<string, string>
 }
 
+export interface CandidateGameMatch {
+  gameId: GameId
+  characterFolder: string
+  matchReason: string
+  score: number
+  matched: boolean
+  configured: boolean
+  engineCompatible: boolean
+}
+
 export interface ImportCandidate {
   id: string
   sourcePath: string
@@ -345,6 +356,48 @@ export interface ImportCandidate {
   suggestedCharacter: string
   matchReason?: string
   hasIni: boolean
+  payloadKind?: 'xxmi' | 'ue-pak' | 'asi' | 'unknown'
+  pakFiles?: string[]
+  pakMissingCompanions?: boolean
+  engineMismatch?: boolean
+  recommendedGameId?: string
+  gameMatches?: CandidateGameMatch[]
+}
+
+export interface AutoCategorizeMove {
+  modName: string
+  targetCharacter: string
+}
+
+export interface AutoCategorizeResult {
+  ok: boolean
+  movedCount: number
+  skippedCount: number
+  moves: AutoCategorizeMove[]
+  error?: string
+}
+
+export interface CharacterFolderRenameItem {
+  from: string
+  to: string
+  merged: boolean
+}
+
+export interface NormalizeCharacterFoldersResult {
+  ok: boolean
+  renamedCount: number
+  mergedCount: number
+  skippedCount: number
+  renames: CharacterFolderRenameItem[]
+  error?: string
+}
+
+export interface ModDocReadResult {
+  ok: boolean
+  fileName: string
+  content: string
+  truncated: boolean
+  error?: string
 }
 
 export interface ImportParseRequest {
@@ -369,6 +422,7 @@ export interface ImportParseResult {
 
 export interface ImportCommitItem {
   id: string
+  gameId?: GameId
   characterFolder: string
   modName?: string
   overwriteTarget?: string
@@ -392,6 +446,7 @@ export interface ImportResult {
   items: ImportResultItem[]
   importedMods: number
   createdCharacters: string[]
+  affectedGames?: GameId[]
 }
 
 export interface SettingsPatch {
@@ -782,17 +837,6 @@ export interface StorageOverview {
   totalBytes: number
   categories: StorageCategoryStat[]
   backups: ModBackupEntry[]
-  legacyElectronFiles: number
-  legacyElectronBytes: number
-  legacyElectronItems: string[]
-}
-
-export interface LegacyCleanupResult {
-  ok: boolean
-  removedItems: string[]
-  deletedFiles: number
-  freedBytes: number
-  error?: string
 }
 
 export interface ConfigBundleManifest {

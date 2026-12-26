@@ -17,9 +17,11 @@ import type {
   ImportPresetsResult,
   ImportResult,
   ImportRosterResult,
+  AutoCategorizeResult,
+  NormalizeCharacterFoldersResult,
   InstallModeInfo,
-  LegacyCleanupResult,
   ModDetails,
+  ModDocReadResult,
   ModInfo,
   ModStaticAnalysis,
   ModVariantPreset,
@@ -403,7 +405,19 @@ export function ensureTauriBridge(): void {
     formatConflictAuditMarkdown: (gameId, report) =>
       invoke<string>('format_conflict_audit_markdown', { gameId, report }),
     getStorageOverview: () => invoke<StorageOverview>('get_storage_overview'),
-    cleanLegacyElectronData: () => invoke<LegacyCleanupResult>('clean_legacy_electron_data'),
+    autoCategorizeUeMods: (gameId) => invoke<AutoCategorizeResult>('auto_categorize_ue_mods', { gameId }),
+    normalizeCharacterFolders: (gameId, targetLocale) =>
+      invoke<NormalizeCharacterFoldersResult>('normalize_character_folders', {
+        gameId,
+        targetLocale
+      }),
+    readModDocFile: (gameId, characterFolder, modFolder, relativePath) =>
+      invoke<ModDocReadResult>('read_mod_doc_file', {
+        gameId,
+        characterFolder,
+        modFolder,
+        relativePath
+      }),
     restoreModBackup: (backupId) => invoke<ToggleResult>('restore_mod_backup', { backupId }),
     deleteModBackup: (backupId) => invoke<ToggleResult>('delete_mod_backup', { backupId }),
     pruneModBackups: (olderThanDays) => invoke('prune_mod_backups', { olderThanDays }),

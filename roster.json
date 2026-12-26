@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-11-25",
+  "updatedAt": "2026-12-24",
   "games": {
     "wuthering-waves": [
       {
@@ -2400,6 +2400,138 @@
         "en": "NPC",
         "pinyin": "npc",
         "aliases": [],
+        "kind": "utility"
+      },
+      {
+        "zh": "其他",
+        "en": "Others",
+        "pinyin": "qita",
+        "aliases": [
+          "Other"
+        ],
+        "kind": "utility"
+      }
+    ],
+    "silver-palace": [
+      {
+        "zh": "穆宁",
+        "en": "Munin",
+        "pinyin": "muning",
+        "aliases": [
+          "女侦探",
+          "女主",
+          "Detective",
+          "DetectiveF",
+          "LiliaMare",
+          "Lilia Mare"
+        ]
+      },
+      {
+        "zh": "胡宁",
+        "en": "Hugin",
+        "pinyin": "huning",
+        "aliases": [
+          "男侦探",
+          "男主",
+          "DetectiveM",
+          "Hunin"
+        ]
+      },
+      {
+        "zh": "厄什栗",
+        "en": "Ashley",
+        "pinyin": "eshili",
+        "aliases": [
+          "阿什莉",
+          "灰姑娘",
+          "Cinderella"
+        ]
+      },
+      {
+        "zh": "阿芙",
+        "en": "Alf",
+        "pinyin": "afu",
+        "aliases": [
+          "AlfAtelier",
+          "Hu",
+          "49号女仆"
+        ]
+      },
+      {
+        "zh": "菲斯",
+        "en": "Feys",
+        "pinyin": "feisi",
+        "aliases": [
+          "Face",
+          "Faith",
+          "菲尔"
+        ]
+      },
+      {
+        "zh": "法索",
+        "en": "Firtho",
+        "pinyin": "fasuo",
+        "aliases": [
+          "Faso",
+          "Yasal",
+          "法索医生",
+          "FV_Firtho"
+        ]
+      },
+      {
+        "zh": "科迪莉亚",
+        "en": "Cordelia",
+        "pinyin": "kediliya",
+        "aliases": [
+          "考狄莱"
+        ]
+      },
+      {
+        "zh": "红蔷薇",
+        "en": "Rosy",
+        "pinyin": "hongqiangwei",
+        "aliases": [
+          "Red Rose",
+          "RedRose",
+          "罗西",
+          "罗斯",
+          "RosyFree"
+        ]
+      },
+      {
+        "zh": "格拉蒂亚",
+        "en": "Gratia",
+        "pinyin": "geladiya",
+        "aliases": []
+      },
+      {
+        "zh": "UI",
+        "en": "UI",
+        "pinyin": "ui",
+        "aliases": [
+          "Interface",
+          "界面"
+        ],
+        "kind": "utility"
+      },
+      {
+        "zh": "功能",
+        "en": "Function",
+        "pinyin": "gongneng",
+        "aliases": [
+          "Functions",
+          "Tools",
+          "工具"
+        ],
+        "kind": "utility"
+      },
+      {
+        "zh": "大世界",
+        "en": "OpenWorld",
+        "pinyin": "dashijie",
+        "aliases": [
+          "Open World"
+        ],
         "kind": "utility"
       },
       {

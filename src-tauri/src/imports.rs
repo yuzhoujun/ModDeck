@@ -1,13 +1,14 @@
-use crate::games::get_game;
+use crate::games::{effective_game_engine, get_all_games, get_game};
 use crate::library::{
     build_snapshot, copy_dir_recursive, is_inside, move_dir_or_copy, sanitize_segment,
     strip_disabled_prefix, unique_dir_name,
 };
 use crate::models::{
-    ImportCandidate, ImportCommitRequest, ImportParseError, ImportParseRequest,
-    ImportParseResult, ImportRequest, ImportResult, ImportResultItem, MetadataStore, Settings,
+    CandidateGameMatch, CharacterInfo, ImportCandidate, ImportCommitRequest, ImportParseError,
+    ImportParseRequest, ImportParseResult, ImportRequest, ImportResult, ImportResultItem,
+    MetadataStore, Settings, ENGINE_UE_PAK, ENGINE_XXMI,
 };
-use crate::roster::{load_roster_cache, match_character_for_mod};
+use crate::roster::{load_roster_cache, score_character_for_mod};
 use crate::settings::is_non_zh_effective_locale;
 use crate::storage::format_timestamp_dir_utc;
 use encoding_rs::{Encoding, BIG5, EUC_KR, GB18030, SHIFT_JIS};
@@ -724,16 +725,273 @@ fn unwrap_base(root: &Path) -> PathBuf {
     current
 }
 
+pub const PAYLOAD_XXMI: &str = "xxmi";
+pub const PAYLOAD_UE_PAK: &str = "ue-pak";
+pub const PAYLOAD_ASI: &str = "asi";
+pub const PAYLOAD_UNKNOWN: &str = "unknown";
+
+fn is_ue_wrapper_dir_name(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "mod" | "mods" | "auroramods" | "~mods" | "paks"
+    )
+}
+
+fn is_native_plugin_file(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".asi") {
+        return true;
+    }
+    matches!(
+        lower.as_str(),
+        "winmm.dll"
+            | "dbghelp.dll"
+            | "version.dll"
+            | "dwmapi.dll"
+            | "dsound.dll"
+            | "xinput1_4.dll"
+            | "d3d11.dll"
+            | "dxgi.dll"
+    )
+}
+
+fn is_preserved_outer_file(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.ends_with(".txt")
+        || lower.ends_with(".md")
+        || lower == "mod.json"
+        || is_preview_image_name(&lower)
+}
+
+fn collect_direct_preserved_files(dir: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let Ok(entries) = fs::read_dir(dir) else {
+        return files;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        if let Some(name) = entry.file_name().to_str() {
+            if !name.starts_with('.') && is_preserved_outer_file(name) {
+                files.push(p);
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+fn dir_has_direct_native_plugin(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        if entry.file_type().map(|t| t.is_file()).unwrap_or(false) {
+            if let Some(name) = entry.file_name().to_str() {
+                if is_native_plugin_file(name) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn dir_has_any_native_plugin(dir: &Path, depth: usize) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        if p.is_file() && is_native_plugin_file(name) {
+            return true;
+        }
+        if depth > 0 && p.is_dir() && dir_has_any_native_plugin(&p, depth - 1) {
+            return true;
+        }
+    }
+    false
+}
+
+fn classify_mod_dir(dir: &Path) -> (&'static str, bool, Vec<String>, bool) {
+    let (pak_files, missing_companions) = crate::ue_pak::inspect_ue_pak_files(dir);
+    let has_pak = pak_files
+        .iter()
+        .any(|rel| {
+            Path::new(rel)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .map(crate::ue_pak::is_any_pak_file)
+                .unwrap_or(false)
+        });
+    if has_pak {
+        return (PAYLOAD_UE_PAK, false, pak_files, missing_companions);
+    }
+    if has_ini(dir, 3) {
+        return (PAYLOAD_XXMI, true, Vec::new(), false);
+    }
+    if dir_has_any_native_plugin(dir, 3) {
+        return (PAYLOAD_ASI, false, Vec::new(), false);
+    }
+    (PAYLOAD_UNKNOWN, false, Vec::new(), false)
+}
+
+fn unwrap_ue_pak_candidate(dir: &Path, fallback_name: &str) -> Option<(PathBuf, String, Vec<PathBuf>)> {
+    if !crate::ue_pak::dir_contains_any_pak_recursive(dir, 5) {
+        return None;
+    }
+    let mut current = dir.to_path_buf();
+    let mut chosen_name = fallback_name.to_string();
+    let mut extra_root_files = Vec::new();
+    let mut seen_extra = HashSet::new();
+
+    for _ in 0..5 {
+        if crate::ue_pak::dir_has_direct_pak_files(&current) {
+            if let Some(cur_name) = current.file_name().and_then(|s| s.to_str()) {
+                if !is_ue_wrapper_dir_name(cur_name) && !cur_name.is_empty() {
+                    if is_ue_wrapper_dir_name(&chosen_name) || chosen_name.is_empty() {
+                        chosen_name = cur_name.to_string();
+                    }
+                }
+            }
+            return Some((current, chosen_name, extra_root_files));
+        }
+
+        let children: Vec<PathBuf> = non_hidden_dirs(&current)
+            .into_iter()
+            .filter(|child| crate::ue_pak::dir_contains_any_pak_recursive(child, 4))
+            .collect();
+
+        if children.is_empty() {
+            break;
+        }
+
+        let next_dir = if let Some(wrapper) = children.iter().find(|p| {
+            p.file_name()
+                .and_then(|s| s.to_str())
+                .map(is_ue_wrapper_dir_name)
+                .unwrap_or(false)
+        }) {
+            wrapper.clone()
+        } else if children.len() == 1 {
+            children[0].clone()
+        } else {
+            break;
+        };
+
+        for file in collect_direct_preserved_files(&current) {
+            if let Some(fname) = file.file_name().and_then(|s| s.to_str()) {
+                if seen_extra.insert(fname.to_ascii_lowercase()) {
+                    extra_root_files.push(file);
+                }
+            }
+        }
+
+        if let Some(next_name) = next_dir.file_name().and_then(|s| s.to_str()) {
+            if !is_ue_wrapper_dir_name(next_name) && !next_name.is_empty() {
+                let cur_name = current.file_name().and_then(|s| s.to_str()).unwrap_or("");
+                if is_ue_wrapper_dir_name(&chosen_name)
+                    || chosen_name.is_empty()
+                    || (next_name.eq_ignore_ascii_case(cur_name))
+                {
+                    chosen_name = next_name.to_string();
+                } else if cur_name.contains('_')
+                    && next_name.chars().count() < cur_name.chars().count()
+                    && cur_name.chars().all(|c| c.is_ascii())
+                {
+                    // Keep meaningful outer folder name such as Firtho_Black_Vampire_v1.0.6
+                } else {
+                    chosen_name = next_name.to_string();
+                }
+            }
+        }
+
+        current = next_dir;
+    }
+
+    None
+}
+
 #[derive(Debug, Clone)]
 pub struct FoundMod {
     pub character: Option<String>,
     pub dir: PathBuf,
     pub name: String,
     pub has_ini: bool,
+    pub payload_kind: &'static str,
+    pub pak_files: Vec<String>,
+    pub pak_missing_companions: bool,
+    pub extra_root_files: Vec<PathBuf>,
 }
 
 /// Inspects an extracted archive or directory to locate candidate mod folders.
 pub fn analyze_extracted(root: &Path) -> Vec<FoundMod> {
+    let root_name = root
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("mod")
+        .to_string();
+
+    // Direct UE Pak package (flat or wrapped inside MOD/ / AuroraMods/ / single nested dir).
+    if crate::ue_pak::dir_has_direct_pak_files(root) {
+        let (pak_files, missing) = crate::ue_pak::inspect_ue_pak_files(root);
+        return vec![FoundMod {
+            character: None,
+            dir: root.to_path_buf(),
+            name: root_name,
+            has_ini: false,
+            payload_kind: PAYLOAD_UE_PAK,
+            pak_files,
+            pak_missing_companions: missing,
+            extra_root_files: Vec::new(),
+        }];
+    }
+
+    // Check if root itself is a native ASI/proxy-DLL plugin folder (e.g. sp-greendamn.asi + winmm.dll).
+    if !has_ini(root, 0) && dir_has_direct_native_plugin(root) {
+        return vec![FoundMod {
+            character: None,
+            dir: root.to_path_buf(),
+            name: root_name,
+            has_ini: false,
+            payload_kind: PAYLOAD_ASI,
+            pak_files: Vec::new(),
+            pak_missing_companions: false,
+            extra_root_files: Vec::new(),
+        }];
+    }
+
+    // Check if root wraps a single UE Pak mod (e.g. Firtho_Black_Vampire_v1.0.6/MOD/ + docs,
+    // cordelia_1/Cordelia/, 菲斯 0面板/Feys_LovelyMaid_v1.1/, double-nested AuroraMods/).
+    let root_pak_children: Vec<PathBuf> = non_hidden_dirs(root)
+        .into_iter()
+        .filter(|child| crate::ue_pak::dir_contains_any_pak_recursive(child, 4))
+        .collect();
+    if root_pak_children.len() == 1 && !has_ini(root, 1) {
+        if let Some((pak_dir, name, extra_files)) = unwrap_ue_pak_candidate(root, &root_name) {
+            let (pak_files, missing) = crate::ue_pak::inspect_ue_pak_files(&pak_dir);
+            return vec![FoundMod {
+                character: None,
+                dir: pak_dir,
+                name,
+                has_ini: false,
+                payload_kind: PAYLOAD_UE_PAK,
+                pak_files,
+                pak_missing_companions: missing,
+                extra_root_files: extra_files,
+            }];
+        }
+    }
+
     let base = unwrap_base(root);
     if has_ini(&base, 0) {
         let name = base
@@ -746,6 +1004,30 @@ pub fn analyze_extracted(root: &Path) -> Vec<FoundMod> {
             dir: base,
             name,
             has_ini: true,
+            payload_kind: PAYLOAD_XXMI,
+            pak_files: Vec::new(),
+            pak_missing_companions: false,
+            extra_root_files: Vec::new(),
+        }];
+    }
+
+    if crate::ue_pak::dir_has_direct_pak_files(&base) {
+        let (pak_files, missing) = crate::ue_pak::inspect_ue_pak_files(&base);
+        let name = base
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|n| !is_ue_wrapper_dir_name(n))
+            .unwrap_or(&root_name)
+            .to_string();
+        return vec![FoundMod {
+            character: None,
+            dir: base,
+            name,
+            has_ini: false,
+            payload_kind: PAYLOAD_UE_PAK,
+            pak_files,
+            pak_missing_companions: missing,
+            extra_root_files: Vec::new(),
         }];
     }
 
@@ -764,6 +1046,37 @@ pub fn analyze_extracted(root: &Path) -> Vec<FoundMod> {
                 dir: full,
                 name: entry_name,
                 has_ini: true,
+                payload_kind: PAYLOAD_XXMI,
+                pak_files: Vec::new(),
+                pak_missing_companions: false,
+                extra_root_files: Vec::new(),
+            });
+            continue;
+        }
+        if let Some((pak_dir, pak_name, extra_files)) = unwrap_ue_pak_candidate(&full, &entry_name) {
+            let (pak_files, missing) = crate::ue_pak::inspect_ue_pak_files(&pak_dir);
+            results.push(FoundMod {
+                character: None,
+                dir: pak_dir,
+                name: pak_name,
+                has_ini: false,
+                payload_kind: PAYLOAD_UE_PAK,
+                pak_files,
+                pak_missing_companions: missing,
+                extra_root_files: extra_files,
+            });
+            continue;
+        }
+        if dir_has_any_native_plugin(&full, 2) && !has_ini(&full, 2) {
+            results.push(FoundMod {
+                character: None,
+                dir: full,
+                name: entry_name,
+                has_ini: false,
+                payload_kind: PAYLOAD_ASI,
+                pak_files: Vec::new(),
+                pak_missing_companions: false,
+                extra_root_files: Vec::new(),
             });
             continue;
         }
@@ -784,17 +1097,25 @@ pub fn analyze_extracted(root: &Path) -> Vec<FoundMod> {
                     dir: child,
                     name: child_name,
                     has_ini: true,
+                    payload_kind: PAYLOAD_XXMI,
+                    pak_files: Vec::new(),
+                    pak_missing_companions: false,
+                    extra_root_files: Vec::new(),
                 });
             }
             continue;
         }
         if has_any_file(&full, 1) {
-            let ini_flag = has_ini(&full, 2);
+            let (payload_kind, ini_flag, pak_files, missing) = classify_mod_dir(&full);
             results.push(FoundMod {
                 character: None,
                 dir: full,
                 name: entry_name,
                 has_ini: ini_flag,
+                payload_kind,
+                pak_files,
+                pak_missing_companions: missing,
+                extra_root_files: Vec::new(),
             });
         }
     }
@@ -805,12 +1126,16 @@ pub fn analyze_extracted(root: &Path) -> Vec<FoundMod> {
             .and_then(|s| s.to_str())
             .unwrap_or("mod")
             .to_string();
-        let ini_flag = has_ini(&base, 2);
+        let (payload_kind, ini_flag, pak_files, missing) = classify_mod_dir(&base);
         results.push(FoundMod {
             character: None,
             dir: base,
             name,
             has_ini: ini_flag,
+            payload_kind,
+            pak_files,
+            pak_missing_companions: missing,
+            extra_root_files: Vec::new(),
         });
     }
 
@@ -823,6 +1148,7 @@ struct ActiveCandidate {
     is_archive_source: bool,
     extracted_dir: PathBuf,
     source_path: PathBuf,
+    extra_root_files: Vec<PathBuf>,
 }
 
 #[derive(Debug)]
@@ -1016,6 +1342,36 @@ pub fn parse_import_sources_detached(
     let existing_chars = snapshot.characters;
     let roster_cache = load_roster_cache(base_dir);
     let prefer_en = is_non_zh_effective_locale(&settings.ui.language);
+    let all_games = get_all_games(settings);
+    let mut chars_by_game: HashMap<String, Vec<CharacterInfo>> = HashMap::new();
+    let mut configured_by_game: HashMap<String, bool> = HashMap::new();
+    chars_by_game.insert(game.id.clone(), existing_chars.clone());
+    configured_by_game.insert(game.id.clone(), true);
+    for g in &all_games {
+        if g.id == game.id {
+            continue;
+        }
+        let g_cfg = settings.games.get(&g.id);
+        let is_cfg = g_cfg
+            .map(|c| {
+                let p = c.mods_path.trim();
+                !p.is_empty() && Path::new(p).is_dir()
+            })
+            .unwrap_or(false);
+        configured_by_game.insert(g.id.clone(), is_cfg);
+        if is_cfg {
+            let g_snap = build_snapshot(
+                base_dir,
+                g,
+                g_cfg.expect("configured game settings"),
+                metadata,
+                settings,
+            );
+            chars_by_game.insert(g.id.clone(), g_snap.characters);
+        } else {
+            chars_by_game.insert(g.id.clone(), Vec::new());
+        }
+    }
 
     let mut candidates = Vec::new();
     let mut errors = Vec::new();
@@ -1104,6 +1460,8 @@ pub fn parse_import_sources_detached(
         };
         let archive_base = decode_cp437_mojibake(raw_base);
 
+        let target_engine = effective_game_engine(&game, Some(&gs));
+
         for (sub_idx, entry) in found.iter().enumerate() {
             let raw_mod_name = if found.len() == 1 && entry.dir == source_root {
                 archive_base.as_str()
@@ -1117,27 +1475,108 @@ pub fn parse_import_sources_detached(
                 .map(decode_cp437_mojibake)
                 .unwrap_or_default();
 
-            let (suggested_character, match_reason) =
-                if let Some(target) = request.target_character.as_deref().filter(|s| !s.trim().is_empty()) {
-                    (
-                        target.to_string(),
-                        if prefer_en {
-                            "Current character view"
-                        } else {
-                            "当前角色页"
-                        }
-                        .to_string(),
-                    )
-                } else {
-                    let texts = [entry_char.as_str(), mod_name.as_str(), archive_base.as_str()];
-                    match_character_for_mod(
-                        &game.id,
+            let mut owned_texts = vec![
+                entry_char.clone(),
+                mod_name.clone(),
+                archive_base.clone(),
+            ];
+            for rel in &entry.pak_files {
+                if let Some(stem) = Path::new(rel)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .and_then(crate::ue_pak::pak_stem)
+                {
+                    owned_texts.push(stem);
+                }
+            }
+            let text_refs: Vec<&str> = owned_texts.iter().map(String::as_str).collect();
+
+            let mut game_matches: Vec<CandidateGameMatch> = Vec::new();
+            if entry.payload_kind != PAYLOAD_ASI {
+                for g in &all_games {
+                    let g_engine = effective_game_engine(g, settings.games.get(&g.id));
+                    let engine_compatible = match entry.payload_kind {
+                        PAYLOAD_UE_PAK => g_engine == ENGINE_UE_PAK,
+                        PAYLOAD_XXMI => g_engine == ENGINE_XXMI,
+                        _ => true,
+                    };
+                    let configured = configured_by_game.get(&g.id).copied().unwrap_or(false);
+                    let g_chars = chars_by_game
+                        .get(&g.id)
+                        .map(Vec::as_slice)
+                        .unwrap_or(&[]);
+                    let scored = score_character_for_mod(
+                        &g.id,
                         roster_cache.as_ref(),
-                        &existing_chars,
-                        &texts,
+                        g_chars,
+                        &text_refs,
                         prefer_en,
-                    )
-                };
+                    );
+                    game_matches.push(CandidateGameMatch {
+                        game_id: g.id.clone(),
+                        character_folder: scored.folder,
+                        match_reason: scored.reason,
+                        score: scored.score,
+                        matched: scored.matched,
+                        configured,
+                        engine_compatible,
+                    });
+                }
+                game_matches.sort_by(|a, b| {
+                    b.engine_compatible
+                        .cmp(&a.engine_compatible)
+                        .then_with(|| b.matched.cmp(&a.matched))
+                        .then_with(|| b.configured.cmp(&a.configured))
+                        .then_with(|| b.score.cmp(&a.score))
+                });
+            }
+
+            let current_game_match = game_matches.iter().find(|m| m.game_id == game.id);
+            let has_explicit_target = request
+                .target_character
+                .as_deref()
+                .map(|s| !s.trim().is_empty())
+                .unwrap_or(false);
+            let (suggested_character, match_reason, current_matched) = if has_explicit_target {
+                let target = request.target_character.as_deref().unwrap_or_default();
+                (
+                    target.to_string(),
+                    if prefer_en {
+                        "Current character view"
+                    } else {
+                        "当前角色页"
+                    }
+                    .to_string(),
+                    true,
+                )
+            } else if let Some(m) = current_game_match {
+                (m.character_folder.clone(), m.match_reason.clone(), m.matched)
+            } else {
+                let fallback = score_character_for_mod(
+                    &game.id,
+                    roster_cache.as_ref(),
+                    &existing_chars,
+                    &text_refs,
+                    prefer_en,
+                );
+                (fallback.folder, fallback.reason, fallback.matched)
+            };
+
+            let is_mismatch = (target_engine == ENGINE_XXMI && entry.payload_kind == PAYLOAD_UE_PAK)
+                || (target_engine == ENGINE_UE_PAK && entry.payload_kind == PAYLOAD_XXMI);
+            let recommended_game_id = if is_mismatch {
+                game_matches
+                    .iter()
+                    .find(|m| m.game_id != game.id && m.engine_compatible)
+                    .map(|m| m.game_id.clone())
+            } else if !has_explicit_target && !current_matched && entry.payload_kind != PAYLOAD_ASI {
+                game_matches
+                    .iter()
+                    .find(|m| m.game_id != game.id && m.engine_compatible && m.matched)
+                    .map(|m| m.game_id.clone())
+            } else {
+                None
+            };
 
             let id = format!("{idx}-{sub_idx}");
             let cand = ImportCandidate {
@@ -1149,6 +1588,20 @@ pub fn parse_import_sources_detached(
                 suggested_character,
                 match_reason: Some(match_reason),
                 has_ini: entry.has_ini,
+                payload_kind: Some(entry.payload_kind.to_string()),
+                pak_files: if entry.pak_files.is_empty() {
+                    None
+                } else {
+                    Some(entry.pak_files.clone())
+                },
+                pak_missing_companions: if entry.pak_missing_companions {
+                    Some(true)
+                } else {
+                    None
+                },
+                engine_mismatch: if is_mismatch { Some(true) } else { None },
+                recommended_game_id,
+                game_matches,
             };
             candidates.push(cand.clone());
             active_candidates.push(ActiveCandidate {
@@ -1156,6 +1609,7 @@ pub fn parse_import_sources_detached(
                 is_archive_source: is_archive,
                 extracted_dir: entry.dir.clone(),
                 source_path: source_path.to_path_buf(),
+                extra_root_files: entry.extra_root_files.clone(),
             });
         }
     }
@@ -1286,6 +1740,8 @@ fn place_mod(
     overwrite_target: Option<&str>,
     source_dir: &Path,
     can_move_direct: bool,
+    is_ue_pak_game: bool,
+    extra_root_files: &[PathBuf],
 ) -> Result<String, String> {
     let char_dir = mods_root.join(character_folder);
     if !is_inside(mods_root, &char_dir) {
@@ -1300,12 +1756,16 @@ fn place_mod(
         if explicit_raw == "." || explicit_raw == ".." || explicit_raw.contains(['/', '\\']) {
             return Err("Invalid overwrite target folder name".to_string());
         }
-        if has_disabled_prefix(explicit_raw) {
-            replaced_disabled = true;
-        }
         let old_path = char_dir.join(explicit_raw);
         if !is_inside(mods_root, &old_path) {
             return Err("Overwrite target escapes mods root".to_string());
+        }
+        if is_ue_pak_game {
+            if old_path.is_dir() && !crate::ue_pak::is_ue_mod_enabled(&old_path) {
+                replaced_disabled = true;
+            }
+        } else if has_disabled_prefix(explicit_raw) {
+            replaced_disabled = true;
         }
         if old_path.exists() {
             backup_existing_mod(base_dir, game_id, &old_path)?;
@@ -1313,31 +1773,50 @@ fn place_mod(
     }
 
     let mut name = sanitize_segment(mod_name, "mod");
-    if explicit_trimmed.is_none() {
-        let bare = strip_disabled_prefix(&name);
-        if settings.import.overwrite_existing {
-            if let Some(existing_match) = find_matching_mod_dir(&char_dir, bare) {
-                if existing_match
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .is_some_and(has_disabled_prefix)
-                {
-                    replaced_disabled = true;
+    if is_ue_pak_game {
+        if explicit_trimmed.is_none() {
+            let existing = char_dir.join(&name);
+            if existing.is_dir() {
+                if settings.import.overwrite_existing {
+                    if !crate::ue_pak::is_ue_mod_enabled(&existing) {
+                        replaced_disabled = true;
+                    }
+                    backup_existing_mod(base_dir, game_id, &existing)?;
+                } else {
+                    name = unique_dir_name(&char_dir, &name);
                 }
-                backup_existing_mod(base_dir, game_id, &existing_match)?;
             }
-        } else if find_matching_mod_dir(&char_dir, bare).is_some() {
-            name = unique_dir_name(&char_dir, &name);
         }
-    }
+    } else {
+        if explicit_trimmed.is_none() {
+            let bare = strip_disabled_prefix(&name);
+            if settings.import.overwrite_existing {
+                if let Some(existing_match) = find_matching_mod_dir(&char_dir, bare) {
+                    if existing_match
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .is_some_and(has_disabled_prefix)
+                    {
+                        replaced_disabled = true;
+                    }
+                    backup_existing_mod(base_dir, game_id, &existing_match)?;
+                }
+            } else if find_matching_mod_dir(&char_dir, bare).is_some() {
+                name = unique_dir_name(&char_dir, &name);
+            }
+        }
 
-    if replaced_disabled && !has_disabled_prefix(&name) {
-        name = format!("DISABLED_{}", strip_disabled_prefix(&name));
+        if replaced_disabled && !has_disabled_prefix(&name) {
+            name = format!("DISABLED_{}", strip_disabled_prefix(&name));
+        }
     }
 
     let mut destination = char_dir.join(&name);
     if destination.exists() {
         if settings.import.overwrite_existing || explicit_trimmed.is_some() {
+            if is_ue_pak_game && destination.is_dir() && !crate::ue_pak::is_ue_mod_enabled(&destination) {
+                replaced_disabled = true;
+            }
             backup_existing_mod(base_dir, game_id, &destination)?;
         } else {
             name = unique_dir_name(&char_dir, &name);
@@ -1349,6 +1828,20 @@ fn place_mod(
         move_dir_or_copy(source_dir, &destination)?;
     } else {
         copy_dir_recursive(source_dir, &destination)?;
+    }
+    for extra in extra_root_files {
+        if !extra.is_file() {
+            continue;
+        }
+        if let Some(fname) = extra.file_name() {
+            let target = destination.join(fname);
+            if !target.exists() {
+                let _ = fs::copy(extra, &target);
+            }
+        }
+    }
+    if is_ue_pak_game && replaced_disabled {
+        let _ = crate::ue_pak::set_ue_mod_enabled(&destination, false);
     }
     fix_mojibake_tree(&destination);
     Ok(name)
@@ -1362,21 +1855,6 @@ pub fn commit_import_session_detached(
 ) -> Result<ImportResult, String> {
 
     let res = (|| {
-        let game = get_game(settings, &request.game_id)
-            .ok_or_else(|| format!("Unknown game: {}", request.game_id))?;
-        let mods_path = settings
-            .games
-            .get(&game.id)
-            .map(|g| g.mods_path.trim())
-            .unwrap_or("");
-        if mods_path.is_empty() {
-            return Err("Please configure the Mods directory for this game first".to_string());
-        }
-        let mods_root = Path::new(mods_path);
-        if !mods_root.is_dir() {
-            return Err(format!("Mods directory does not exist: {mods_path}"));
-        }
-
         let is_move_mode = settings
             .import
             .mode
@@ -1387,6 +1865,7 @@ pub fn commit_import_session_detached(
 
         let mut items = Vec::new();
         let mut created_characters = HashSet::new();
+        let mut affected_games: Vec<String> = Vec::new();
         let mut imported_mods = 0usize;
         let mut succeeded_by_source: HashMap<String, usize> = HashMap::new();
 
@@ -1407,13 +1886,48 @@ pub fn commit_import_session_detached(
                 mods: None,
             };
 
+            let item_game_id = commit_item
+                .game_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(request.game_id.as_str());
+            let Some(item_game) = get_game(settings, item_game_id) else {
+                item_result.message = Some(format!("Unknown game: {item_game_id}"));
+                items.push(item_result);
+                continue;
+            };
+            let item_mods_path = settings
+                .games
+                .get(&item_game.id)
+                .map(|g| g.mods_path.trim())
+                .unwrap_or("");
+            if item_mods_path.is_empty() {
+                item_result.message = Some(format!(
+                    "Please configure the Mods directory for {} first",
+                    item_game.id
+                ));
+                items.push(item_result);
+                continue;
+            }
+            let item_mods_root = Path::new(item_mods_path);
+            if !item_mods_root.is_dir() {
+                item_result.message = Some(format!(
+                    "Mods directory does not exist: {item_mods_path}"
+                ));
+                items.push(item_result);
+                continue;
+            }
+            let item_is_ue_pak =
+                effective_game_engine(&item_game, settings.games.get(&item_game.id)) == ENGINE_UE_PAK;
+
             let raw_char = if commit_item.character_folder.trim().is_empty() {
                 active.candidate.suggested_character.as_str()
             } else {
                 commit_item.character_folder.as_str()
             };
             let char_folder = sanitize_segment(raw_char, "其他");
-            let char_dir = mods_root.join(&char_folder);
+            let char_dir = item_mods_root.join(&char_folder);
             if !char_dir.exists() {
                 created_characters.insert(char_folder.clone());
             }
@@ -1442,16 +1956,21 @@ pub fn commit_import_session_detached(
             match place_mod(
                 base_dir,
                 settings,
-                &game.id,
-                mods_root,
+                &item_game.id,
+                item_mods_root,
                 &char_folder,
                 final_mod_name,
                 commit_item.overwrite_target.as_deref(),
                 &active.extracted_dir,
                 can_move_direct,
+                item_is_ue_pak,
+                &active.extra_root_files,
             ) {
                 Ok(placed_name) => {
                     imported_mods += 1;
+                    if !affected_games.iter().any(|g| g == &item_game.id) {
+                        affected_games.push(item_game.id.clone());
+                    }
                     item_result.ok = true;
                     item_result.characters = Some(vec![char_folder]);
                     item_result.mods = Some(vec![placed_name]);
@@ -1492,6 +2011,7 @@ pub fn commit_import_session_detached(
             items,
             imported_mods,
             created_characters: created_vec,
+            affected_games,
         })
     })();
 
@@ -1557,6 +2077,7 @@ pub fn run_import(
                 .collect(),
             imported_mods: 0,
             created_characters: Vec::new(),
+            affected_games: Vec::new(),
         });
     }
 
@@ -1565,6 +2086,7 @@ pub fn run_import(
         .iter()
         .map(|c| crate::models::ImportCommitItem {
             id: c.id.clone(),
+            game_id: None,
             character_folder: request
                 .target_character
                 .clone()
@@ -1666,6 +2188,7 @@ mod tests {
                 game_id: "wuthering-waves".to_string(),
                 items: vec![crate::models::ImportCommitItem {
                     id: parsed.candidates[0].id.clone(),
+                    game_id: None,
                     character_folder: parsed.candidates[0].suggested_character.clone(),
                     mod_name: Some(parsed.candidates[0].mod_name.clone()),
                     overwrite_target: None,
@@ -1889,12 +2412,14 @@ mod tests {
                 items: vec![
                     crate::models::ImportCommitItem {
                         id: same_item.id.clone(),
+                        game_id: None,
                         character_folder: "伊冯".to_string(),
                         mod_name: Some("Skin-Same".to_string()),
                         overwrite_target: None,
                     },
                     crate::models::ImportCommitItem {
                         id: v12_item.id.clone(),
+                        game_id: None,
                         character_folder: "伊冯".to_string(),
                         mod_name: Some("Skin-v1.2-Custom".to_string()),
                         overwrite_target: Some("DISABLED_Skin-v1.0".to_string()),
@@ -1997,6 +2522,7 @@ mod tests {
                 game_id: "endfield".to_string(),
                 items: vec![crate::models::ImportCommitItem {
                     id: cand_a.id.clone(),
+                    game_id: None,
                     character_folder: "伊冯".to_string(),
                     mod_name: Some("FolderSkin".to_string()),
                     overwrite_target: None,
@@ -2033,6 +2559,7 @@ mod tests {
                 game_id: "endfield".to_string(),
                 items: vec![crate::models::ImportCommitItem {
                     id: cand_b.id.clone(),
+                    game_id: None,
                     character_folder: "伊冯".to_string(),
                     mod_name: Some("FolderSkin".to_string()),
                     overwrite_target: Some("DISABLED_FolderSkin".to_string()),
@@ -2052,6 +2579,263 @@ mod tests {
             .filter(|e| e.file_name().to_string_lossy() == "DISABLED_FolderSkin")
             .collect();
         assert_eq!(backups.len(), 1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn recognizes_ue_pak_wrappers_extra_docs_and_asi_plugins() {
+        let root = std::env::temp_dir().join(format!("moddeck_test_ue_import_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let base_dir = root.join("app_data");
+        let sp_mods = root.join("AuroraMods");
+        let ef_mods = root.join("EFMI_Mods");
+        fs::create_dir_all(&base_dir).unwrap();
+        fs::create_dir_all(&sp_mods).unwrap();
+        fs::create_dir_all(&ef_mods).unwrap();
+
+        // 1. Flat UE Pak trio
+        let ashley = root.join("incoming").join("Ashley Cheongsam 1.0");
+        fs::create_dir_all(&ashley).unwrap();
+        fs::write(ashley.join("ashley_100_P.pak"), vec![0u8; 347]).unwrap();
+        fs::write(ashley.join("ashley_100_P.ucas"), vec![1u8; 16]).unwrap();
+        fs::write(ashley.join("ashley_100_P.utoc"), vec![2u8; 16]).unwrap();
+
+        // 2. MOD/ wrapper with outer docs and image
+        let firtho = root.join("incoming").join("Firtho_Black_Vampire_v1.0.6");
+        fs::create_dir_all(firtho.join("MOD")).unwrap();
+        fs::write(firtho.join("使用说明.txt"), "guide").unwrap();
+        fs::write(firtho.join("自愿赞助.png"), vec![0x89u8, 0x50]).unwrap();
+        fs::write(firtho.join("MOD").join("FV_Firtho_106_P.pak"), vec![0u8; 347]).unwrap();
+        fs::write(firtho.join("MOD").join("FV_Firtho_106_P.ucas"), vec![1u8; 16]).unwrap();
+        fs::write(firtho.join("MOD").join("FV_Firtho_106_P.utoc"), vec![2u8; 16]).unwrap();
+
+        // 3. Double-nested AuroraMods wrapper
+        let alf = root
+            .join("incoming")
+            .join("阿芙换装Mod_纯净无穿孔版03")
+            .join("阿芙换装Mod_纯净无穿孔版03")
+            .join("AuroraMods");
+        fs::create_dir_all(&alf).unwrap();
+        fs::write(alf.join("pakchunk95001-AlfAtelier_95001_P.pak"), vec![0u8; 347]).unwrap();
+        fs::write(alf.join("pakchunk95001-AlfAtelier_95001_P.ucas"), vec![1u8; 16]).unwrap();
+        fs::write(alf.join("pakchunk95001-AlfAtelier_95001_P.utoc"), vec![2u8; 16]).unwrap();
+
+        // 4. Native ASI plugin
+        let asi = root.join("incoming").join("白银之城虚化");
+        fs::create_dir_all(&asi).unwrap();
+        fs::write(asi.join("sp-greendamn.asi"), vec![0u8; 16]).unwrap();
+        fs::write(asi.join("winmm.dll"), vec![0u8; 16]).unwrap();
+
+        // 5. Missing IoStore companions
+        let broken = root.join("incoming").join("BrokenPak");
+        fs::create_dir_all(&broken).unwrap();
+        fs::write(broken.join("Feys_100_P.pak"), vec![0u8; 347]).unwrap();
+
+        let mut settings = default_settings();
+        settings.ui.language = "zh-CN".to_string();
+        settings.games.get_mut("silver-palace").unwrap().mods_path =
+            sp_mods.to_string_lossy().to_string();
+        settings.games.get_mut("endfield").unwrap().mods_path =
+            ef_mods.to_string_lossy().to_string();
+        let metadata = MetadataStore::default();
+        let mut sessions = ImportSessionManager::default();
+
+        let parsed = parse_import_sources(
+            &base_dir,
+            &settings,
+            &metadata,
+            &mut sessions,
+            &ImportParseRequest {
+                game_id: "silver-palace".to_string(),
+                paths: vec![
+                    ashley.to_string_lossy().to_string(),
+                    firtho.to_string_lossy().to_string(),
+                    root.join("incoming")
+                        .join("阿芙换装Mod_纯净无穿孔版03")
+                        .to_string_lossy()
+                        .to_string(),
+                    asi.to_string_lossy().to_string(),
+                    broken.to_string_lossy().to_string(),
+                ],
+                target_character: None,
+                passwords: HashMap::new(),
+            },
+        )
+        .unwrap();
+
+        assert_eq!(parsed.candidates.len(), 5);
+        assert_eq!(parsed.candidates[0].payload_kind.as_deref(), Some(PAYLOAD_UE_PAK));
+        assert_eq!(parsed.candidates[0].suggested_character, "厄什栗");
+
+        assert_eq!(parsed.candidates[1].payload_kind.as_deref(), Some(PAYLOAD_UE_PAK));
+        assert_eq!(parsed.candidates[1].mod_name, "Firtho_Black_Vampire_v1.0.6");
+        assert_eq!(parsed.candidates[1].suggested_character, "法索");
+
+        assert_eq!(parsed.candidates[2].payload_kind.as_deref(), Some(PAYLOAD_UE_PAK));
+        assert_eq!(parsed.candidates[2].mod_name, "阿芙换装Mod_纯净无穿孔版03");
+        assert_eq!(parsed.candidates[2].suggested_character, "阿芙");
+
+        assert_eq!(parsed.candidates[3].payload_kind.as_deref(), Some(PAYLOAD_ASI));
+
+        assert_eq!(parsed.candidates[4].payload_kind.as_deref(), Some(PAYLOAD_UE_PAK));
+        assert_eq!(parsed.candidates[4].pak_missing_companions, Some(true));
+
+        // Commit Firtho and confirm outer doc & image were preserved inside destination
+        let firtho_cand = &parsed.candidates[1];
+        let commit = commit_import_session(
+            &base_dir,
+            &settings,
+            &mut sessions,
+            &ImportCommitRequest {
+                session_id: parsed.session_id,
+                game_id: "silver-palace".to_string(),
+                items: vec![crate::models::ImportCommitItem {
+                    id: firtho_cand.id.clone(),
+                    game_id: None,
+                    character_folder: "法索".to_string(),
+                    mod_name: Some(firtho_cand.mod_name.clone()),
+                    overwrite_target: None,
+                }],
+            },
+        )
+        .unwrap();
+        assert_eq!(commit.imported_mods, 1);
+        let placed = sp_mods.join("法索").join("Firtho_Black_Vampire_v1.0.6");
+        assert!(placed.join("FV_Firtho_106_P.pak").is_file());
+        assert!(placed.join("使用说明.txt").is_file());
+        assert!(placed.join("自愿赞助.png").is_file());
+
+        // Cross-engine mismatch check: importing UE Pak into endfield recommends silver-palace
+        let mismatch = parse_import_sources(
+            &base_dir,
+            &settings,
+            &metadata,
+            &mut sessions,
+            &ImportParseRequest {
+                game_id: "endfield".to_string(),
+                paths: vec![ashley.to_string_lossy().to_string()],
+                target_character: None,
+                passwords: HashMap::new(),
+            },
+        )
+        .unwrap();
+        assert_eq!(mismatch.candidates[0].engine_mismatch, Some(true));
+        assert_eq!(
+            mismatch.candidates[0].recommended_game_id.as_deref(),
+            Some("silver-palace")
+        );
+        sessions.discard(&mismatch.session_id);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn multi_game_scoring_and_mixed_session_commit() {
+        let root = std::env::temp_dir().join(format!("moddeck-multigame-imp-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let base_dir = root.join("data");
+        let ef_mods = root.join("EFMI").join("Mods");
+        let sp_mods = root.join("SP").join("AuroraMods");
+        fs::create_dir_all(&base_dir).unwrap();
+        fs::create_dir_all(&ef_mods).unwrap();
+        fs::create_dir_all(&sp_mods).unwrap();
+
+        let incoming_rosy = root.join("incoming").join("Rosy");
+        fs::create_dir_all(&incoming_rosy).unwrap();
+        fs::write(incoming_rosy.join("Rosy_P.pak"), b"pak").unwrap();
+        fs::write(incoming_rosy.join("Rosy_P.ucas"), b"ucas").unwrap();
+        fs::write(incoming_rosy.join("Rosy_P.utoc"), b"utoc").unwrap();
+
+        let incoming_ef = root.join("incoming").join("Yvonne_Skin");
+        fs::create_dir_all(&incoming_ef).unwrap();
+        fs::write(incoming_ef.join("mod.ini"), "[Constants]\n").unwrap();
+
+        let mut settings = crate::settings::default_settings();
+        settings.games.insert(
+            "endfield".to_string(),
+            crate::models::GameSettings {
+                mods_path: ef_mods.to_string_lossy().to_string(),
+                engine: Some(ENGINE_XXMI.to_string()),
+                ..Default::default()
+            },
+        );
+        settings.games.insert(
+            "silver-palace".to_string(),
+            crate::models::GameSettings {
+                mods_path: sp_mods.to_string_lossy().to_string(),
+                engine: Some(ENGINE_UE_PAK.to_string()),
+                ..Default::default()
+            },
+        );
+        let settings = crate::settings::normalize_settings(settings);
+        let metadata = MetadataStore::default();
+        let mut sessions = ImportSessionManager::default();
+
+        let parsed = parse_import_sources(
+            &base_dir,
+            &settings,
+            &metadata,
+            &mut sessions,
+            &ImportParseRequest {
+                game_id: "endfield".to_string(),
+                paths: vec![
+                    incoming_rosy.to_string_lossy().to_string(),
+                    incoming_ef.to_string_lossy().to_string(),
+                ],
+                target_character: None,
+                passwords: HashMap::new(),
+            },
+        )
+        .unwrap();
+        assert_eq!(parsed.candidates.len(), 2);
+
+        let rosy = &parsed.candidates[0];
+        assert_eq!(rosy.engine_mismatch, Some(true));
+        assert_eq!(rosy.recommended_game_id.as_deref(), Some("silver-palace"));
+        assert!(!rosy.game_matches.is_empty());
+        assert_eq!(rosy.game_matches[0].game_id, "silver-palace");
+        assert!(rosy.game_matches[0].matched);
+        assert!(rosy.game_matches[0].engine_compatible);
+        assert!(rosy.game_matches[0].configured);
+        assert_eq!(rosy.game_matches[0].character_folder, "红蔷薇");
+
+        let yvonne = &parsed.candidates[1];
+        assert_eq!(yvonne.engine_mismatch, None);
+        assert_eq!(yvonne.suggested_character, "伊冯");
+
+        let res = commit_import_session(
+            &base_dir,
+            &settings,
+            &mut sessions,
+            &ImportCommitRequest {
+                session_id: parsed.session_id,
+                game_id: "endfield".to_string(),
+                items: vec![
+                    crate::models::ImportCommitItem {
+                        id: rosy.id.clone(),
+                        game_id: Some("silver-palace".to_string()),
+                        character_folder: "红蔷薇".to_string(),
+                        mod_name: Some("Rosy".to_string()),
+                        overwrite_target: None,
+                    },
+                    crate::models::ImportCommitItem {
+                        id: yvonne.id.clone(),
+                        game_id: Some("endfield".to_string()),
+                        character_folder: "伊冯".to_string(),
+                        mod_name: Some("Yvonne_Skin".to_string()),
+                        overwrite_target: None,
+                    },
+                ],
+            },
+        )
+        .unwrap();
+
+        assert_eq!(res.imported_mods, 2);
+        assert!(sp_mods.join("红蔷薇").join("Rosy").join("Rosy_P.pak").is_file());
+        assert!(ef_mods.join("伊冯").join("Yvonne_Skin").join("mod.ini").is_file());
+        assert!(res.affected_games.contains(&"silver-palace".to_string()));
+        assert!(res.affected_games.contains(&"endfield".to_string()));
 
         let _ = fs::remove_dir_all(&root);
     }

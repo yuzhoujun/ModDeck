@@ -34,6 +34,7 @@ export function CharacterCard({
 }) {
   const { t, effectiveLocale } = useI18n()
   const name = getLocaleCharacterName(character, effectiveLocale)
+  const folderTip = name !== character.folder ? `${name} · ${character.folder}` : name
 
   const summaryParts: string[] = []
   const intraTotal = (conflict?.intraRenderHighCount ?? 0) + (conflict?.intraRenderWarnCount ?? 0)
@@ -105,7 +106,7 @@ export function CharacterCard({
       onKeyDown={handleKeyDown}
       title={
         conflictTip ||
-        (draggable ? `${character.folder} (${t('library.dragFolderHint')})` : character.folder)
+        (draggable ? `${folderTip} (${t('library.dragFolderHint')})` : folderTip)
       }
       draggable={draggable}
       onDragStart={onDragStart}

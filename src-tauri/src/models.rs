@@ -289,6 +289,8 @@ pub struct CharacterInfo {
     pub aliases: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub canonical_en_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub canonical_zh_name: Option<String>,
     pub mod_count: usize,
     pub enabled_count: usize,
     pub hidden_count: usize,
@@ -775,6 +777,18 @@ pub struct ImportRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CandidateGameMatch {
+    pub game_id: String,
+    pub character_folder: String,
+    pub match_reason: String,
+    pub score: usize,
+    pub matched: bool,
+    pub configured: bool,
+    pub engine_compatible: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ImportCandidate {
     pub id: String,
     pub source_path: String,
@@ -785,6 +799,67 @@ pub struct ImportCandidate {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub match_reason: Option<String>,
     pub has_ini: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub payload_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pak_files: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pak_missing_companions: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine_mismatch: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recommended_game_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub game_matches: Vec<CandidateGameMatch>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoCategorizeMove {
+    pub mod_name: String,
+    pub target_character: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AutoCategorizeResult {
+    pub ok: bool,
+    pub moved_count: usize,
+    pub skipped_count: usize,
+    pub moves: Vec<AutoCategorizeMove>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CharacterFolderRenameItem {
+    pub from: String,
+    pub to: String,
+    pub merged: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NormalizeCharacterFoldersResult {
+    pub ok: bool,
+    pub renamed_count: usize,
+    pub merged_count: usize,
+    pub skipped_count: usize,
+    pub renames: Vec<CharacterFolderRenameItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModDocReadResult {
+    pub ok: bool,
+    pub file_name: String,
+    pub content: String,
+    pub truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -821,6 +896,8 @@ pub struct ImportParseResult {
 #[serde(rename_all = "camelCase")]
 pub struct ImportCommitItem {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game_id: Option<String>,
     pub character_folder: String,
     #[serde(default)]
     pub mod_name: Option<String>,
@@ -855,6 +932,8 @@ pub struct ImportResult {
     pub items: Vec<ImportResultItem>,
     pub imported_mods: usize,
     pub created_characters: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub affected_games: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -899,20 +978,6 @@ pub struct StorageOverview {
     pub total_bytes: u64,
     pub categories: Vec<StorageCategoryStat>,
     pub backups: Vec<ModBackupEntry>,
-    pub legacy_electron_files: usize,
-    pub legacy_electron_bytes: u64,
-    pub legacy_electron_items: Vec<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LegacyCleanupResult {
-    pub ok: bool,
-    pub removed_items: Vec<String>,
-    pub deleted_files: usize,
-    pub freed_bytes: u64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

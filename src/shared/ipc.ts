@@ -30,9 +30,11 @@ import type {
   ImportRequest,
   ImportResult,
   ImportRosterResult,
+  AutoCategorizeResult,
+  NormalizeCharacterFoldersResult,
   InstallModeInfo,
-  LegacyCleanupResult,
   ModDetails,
+  ModDocReadResult,
   ModInfo,
   OverlayDetailRequest,
   RosterPresetExportFile,
@@ -344,7 +346,17 @@ export interface ModDeckApi {
   exportConflictAuditReport(gameId: GameId, report: GameConflictAuditReport): Promise<ExportPresetResult>
   formatConflictAuditMarkdown(gameId: GameId, report: GameConflictAuditReport): Promise<string>
   getStorageOverview(): Promise<StorageOverview>
-  cleanLegacyElectronData(): Promise<LegacyCleanupResult>
+  autoCategorizeUeMods(gameId: GameId): Promise<AutoCategorizeResult>
+  normalizeCharacterFolders(
+    gameId: GameId,
+    targetLocale: string
+  ): Promise<NormalizeCharacterFoldersResult>
+  readModDocFile(
+    gameId: GameId,
+    characterFolder: string,
+    modFolder: string,
+    relativePath: string
+  ): Promise<ModDocReadResult>
   restoreModBackup(backupId: string): Promise<ToggleResult>
   deleteModBackup(backupId: string): Promise<ToggleResult>
   pruneModBackups(olderThanDays: number): Promise<{ ok: boolean; deletedCount?: number; freedBytes?: number; error?: string }>

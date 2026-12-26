@@ -69,6 +69,12 @@ export function ModDetailsPanel({
 
   const [confirmPreset, setConfirmPreset] = useState<ModVariantPreset | null>(null)
   const [inspectingPreset, setInspectingPreset] = useState<ModVariantPreset | null>(null)
+  const [docPreview, setDocPreview] = useState<{
+    fileName: string
+    content: string
+    truncated: boolean
+  } | null>(null)
+  const [docLoading, setDocLoading] = useState(false)
 
   const isUePak = engine === 'ue-pak' || details?.modKind === 'ue-pak'
   const modKey = details ? `${gameId}:${details.characterFolder}:${details.name}` : ''
@@ -577,15 +583,18 @@ export function ModDetailsPanel({
                     {details.modMeta.supportLink ? (
                       <div className="row" style={{ justifyContent: 'space-between', gap: '8px' }}>
                         <span className="muted">{t('mod.metaSupportLink')}</span>
-                        <a
-                          href={details.modMeta.supportLink}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="link"
-                          style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '180px' }}
+                        <button
+                          type="button"
+                          className="loader-get-link"
+                          style={{ background: 'none', border: 0, padding: 0, cursor: 'pointer', maxWidth: '180px', overflow: 'hidden', textOverflow: 'ellipsis' }}
+                          title={details.modMeta.supportLink}
+                          onClick={() => void window.moddeck.openExternalUrl(details.modMeta!.supportLink!)}
                         >
-                          {details.modMeta.supportLink}
-                        </a>
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {details.modMeta.supportLink}
+                          </span>
+                          <Icon name="external" size={11} />
+                        </button>
                       </div>
                     ) : null}
                   </div>
@@ -609,17 +618,6 @@ export function ModDetailsPanel({
                   </div>
                 )}
               </div>
-
-              {(details.docFiles?.length ?? 0) > 0 ? (
-                <div className="detail-section">
-                  <div className="detail-section-title">{t('mod.docsTitle')}</div>
-                  <div className="detail-ini">
-                    {details.docFiles!.slice(0, 20).map((file) => (
-                      <code key={file}>{file}</code>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
             </>
           ) : null}
 
@@ -938,6 +936,47 @@ export function ModDetailsPanel({
           </>
           ) : null}
 
+          {(details.docFiles?.length ?? 0) > 0 ? (
+            <div className="detail-section">
+              <div className="detail-section-title">{t('mod.docsTitle')}</div>
+              <div className="detail-ini">
+                {details.docFiles!.slice(0, 20).map((file) => (
+                  <code
+                    key={file}
+                    className="clickable-ini-chip"
+                    title={t('mod.openDocPreviewTip', { file })}
+                    onClick={() => {
+                      if (docLoading) return
+                      setDocLoading(true)
+                      void window.moddeck
+                        .readModDocFile(
+                          gameId,
+                          details.characterFolder,
+                          details.folderName,
+                          file
+                        )
+                        .then((res) => {
+                          if (!res.ok) {
+                            onNotify?.(res.error || t('common.operationFailed'), 'err')
+                            return
+                          }
+                          setDocPreview({
+                            fileName: res.fileName,
+                            content: res.content,
+                            truncated: res.truncated
+                          })
+                        })
+                        .catch((err) => onNotify?.(errorMessage(err), 'err'))
+                        .finally(() => setDocLoading(false))
+                    }}
+                  >
+                    {file}
+                  </code>
+                ))}
+              </div>
+            </div>
+          ) : null}
+
           <div className="detail-actions">
             <button
               className={`btn ${details.enabled ? 'ghost' : 'primary'}`}
@@ -1118,6 +1157,42 @@ export function ModDetailsPanel({
         </Modal>
       ) : null}
 
+      {docPreview ? (
+        <Modal
+          title={t('mod.docPreviewTitle', { file: docPreview.fileName })}
+          onClose={() => setDocPreview(null)}
+          width={620}
+          footer={
+            <>
+              <button
+                type="button"
+                className="btn ghost"
+                onClick={() => {
+                  void navigator.clipboard
+                    ?.writeText(docPreview.content)
+                    .then(() => onNotify?.(t('mod.docCopied'), 'ok'))
+                    .catch(() => onNotify?.(t('common.operationFailed'), 'err'))
+                }}
+              >
+                {t('mod.docCopyBtn')}
+              </button>
+              <div className="grow" />
+              <button type="button" className="btn primary" onClick={() => setDocPreview(null)}>
+                {t('common.close')}
+              </button>
+            </>
+          }
+        >
+          <div className="doc-preview-wrap">
+            {docPreview.truncated ? (
+              <div className="muted small" style={{ marginBottom: '8px' }}>
+                {t('mod.docTruncatedHint')}
+              </div>
+            ) : null}
+            <pre className="doc-preview-body">{docPreview.content}</pre>
+          </div>
+        </Modal>
+      ) : null}
       {inspectingPreset ? (
         <PresetDetailModal
           preset={inspectingPreset}

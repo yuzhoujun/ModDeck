@@ -1586,6 +1586,95 @@ pub fn count_all_roster_presets(base_dir: &Path) -> usize {
     count
 }
 
+/// Migrates roster scheme assignments and per-mod variant preset files after renaming/merging a character folder.
+pub fn rename_character_in_presets(
+    base_dir: &Path,
+    game_id: &str,
+    old_folder: &str,
+    new_folder: &str,
+) {
+    if old_folder == new_folder {
+        return;
+    }
+
+    // 1. Update roster-presets.json assignments
+    let mut roster_list = load_game_roster_presets(base_dir, game_id);
+    let mut roster_changed = false;
+    for preset in &mut roster_list {
+        let Some(old_assign) = preset.assignments.remove(old_folder) else {
+            continue;
+        };
+        roster_changed = true;
+        if let Some(existing) = preset.assignments.get_mut(new_folder) {
+            let mut merged_items = get_assignment_mod_items(existing);
+            let mut seen: HashSet<String> = merged_items
+                .iter()
+                .map(|m| m.mod_name.to_ascii_lowercase())
+                .collect();
+            for item in get_assignment_mod_items(&old_assign) {
+                if seen.insert(item.mod_name.to_ascii_lowercase()) {
+                    merged_items.push(item);
+                }
+            }
+            existing.mods = Some(merged_items);
+            if existing.mod_name.is_none() {
+                existing.mod_name = old_assign.mod_name;
+            }
+            if existing.preset_id.is_none() {
+                existing.preset_id = old_assign.preset_id;
+            }
+        } else {
+            preset.assignments.insert(new_folder.to_string(), old_assign);
+        }
+    }
+    if roster_changed {
+        let _ = save_game_roster_presets(base_dir, game_id, &roster_list);
+    }
+
+    // 2. Move/merge per-mod preset JSON files under presets/<game_id>/<old_folder>/
+    let safe_game = sanitize_filename(game_id);
+    let old_dir = base_dir.join("presets").join(&safe_game).join(old_folder);
+    if !old_dir.is_dir() {
+        return;
+    }
+    let new_dir = base_dir.join("presets").join(&safe_game).join(new_folder);
+    let _ = fs::create_dir_all(&new_dir);
+    if let Ok(entries) = fs::read_dir(&old_dir) {
+        for entry in entries.flatten() {
+            let src = entry.path();
+            if !src.is_file() {
+                continue;
+            }
+            let Some(fname) = src.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
+                continue;
+            };
+            if !fname.to_ascii_lowercase().ends_with(".json") {
+                continue;
+            }
+            let dst = new_dir.join(&fname);
+            let mut src_list: Vec<ModVariantPreset> = read_json_file(&src).unwrap_or_default();
+            for p in &mut src_list {
+                p.character_folder = new_folder.to_string();
+            }
+            if dst.is_file() {
+                let mut dst_list: Vec<ModVariantPreset> = read_json_file(&dst).unwrap_or_default();
+                let mut seen_ids: HashSet<String> = dst_list.iter().map(|p| p.id.clone()).collect();
+                for p in src_list {
+                    if seen_ids.insert(p.id.clone()) {
+                        dst_list.push(p);
+                    }
+                }
+                let _ = write_json_atomic(&dst, &dst_list);
+                let _ = fs::remove_file(&src);
+            } else {
+                let _ = write_json_atomic(&dst, &src_list);
+                let _ = fs::remove_file(&src);
+            }
+        }
+    }
+    let _ = fs::remove_dir(&old_dir);
+}
+
 pub(crate) fn get_assignment_mod_items(assignment: &CharacterModAssignment) -> Vec<ModAssignmentItem> {
     if let Some(mods) = &assignment.mods {
         if !mods.is_empty() {

@@ -736,39 +736,74 @@ fn build_ue_environment_check(
     let mp = Path::new(mods_path);
     let exists = !mods_path.trim().is_empty() && mp.is_dir();
 
-    let aurora_exe = loader_path
+    let aurora_exe_path = loader_path
         .and_then(resolve_aurora_exe)
         .or_else(|| settings.aurora_root.as_deref().and_then(resolve_aurora_exe))
         .or_else(|| {
             aurora_cfg
                 .and_then(|c| c.app_location.as_deref())
                 .and_then(resolve_aurora_exe)
-        })
+        });
+    let aurora_exe = aurora_exe_path
+        .as_deref()
         .map(|p| normalize_display_path(&p.to_string_lossy()));
+    let aurora_root_dir = aurora_exe_path
+        .as_deref()
+        .and_then(|p| p.parent().map(Path::to_path_buf))
+        .or_else(|| {
+            settings
+                .aurora_root
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(PathBuf::from)
+        });
 
     let mut everlight_ready: Option<bool> = None;
     let mut conflicting_win64_files: Vec<String> = Vec::new();
     let mut aurora_addons: Vec<AuroraAddonStatus> = Vec::new();
 
-    if game_def.aurora_game_key.is_some() {
-        let win64 = infer_win64_dir_for_ue(mp, game_path, game_def.aurora_game_key.as_deref());
-        if let Some(win64_dir) = win64 {
-            let everlight_asi = win64_dir.join("Everlight").join("Everlight.asi");
-            let ready = everlight_asi.is_file();
-            everlight_ready = Some(ready);
-            if ready && win64_dir.join("dbghelp.dll").is_file() {
-                for suspect in ["winmm.dll", "sp-greendamn.asi"] {
-                    if win64_dir.join(suspect).is_file() {
-                        conflicting_win64_files.push(suspect.to_string());
-                    }
-                }
-            }
-        } else if exists {
-            everlight_ready = Some(false);
+    if let Some(key) = game_def.aurora_game_key.as_deref() {
+        let key_lower = key.to_ascii_lowercase();
+        let payload_ready = aurora_root_dir
+            .as_deref()
+            .map(|r| r.join("Bin").join(&key_lower).join("Everlight.asi").is_file())
+            .unwrap_or(false);
+        let game_bound_in_aurora = aurora_cfg
+            .and_then(|c| c.games.get(&key_lower))
+            .and_then(|g| g.game_path.as_deref())
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+
+        let win64 = infer_win64_dir_for_ue(mp, game_path, Some(key));
+        let win64_live_asi = win64
+            .as_deref()
+            .map(|d| d.join("Everlight").join("Everlight.asi").is_file())
+            .unwrap_or(false);
+        let win64_has_log = win64
+            .as_deref()
+            .map(|d| d.join("Everlight.log").is_file())
+            .unwrap_or(false);
+
+        // Aurora automatically removes Binaries\Win64\Everlight and dbghelp.dll on game exit,
+        // so treat persistent <AuroraRoot>\Bin\<key>\Everlight.asi + game binding (or log) as ready.
+        if exists || win64.is_some() || aurora_exe.is_some() {
+            everlight_ready = Some(
+                (payload_ready && (game_bound_in_aurora || win64_has_log)) || win64_live_asi,
+            );
         }
 
-        if let (Some(key), Some(cfg)) = (game_def.aurora_game_key.as_deref(), aurora_cfg) {
-            if let Some(g_cfg) = cfg.games.get(&key.to_ascii_lowercase()) {
+        // Always scan Binaries\Win64 for manual proxy DLL conflicts regardless of runtime dbghelp.dll state.
+        if let Some(win64_dir) = win64.as_deref() {
+            for suspect in ["winmm.dll", "sp-greendamn.asi"] {
+                if win64_dir.join(suspect).is_file() {
+                    conflicting_win64_files.push(suspect.to_string());
+                }
+            }
+        }
+
+        if let Some(cfg) = aurora_cfg {
+            if let Some(g_cfg) = cfg.games.get(&key_lower) {
                 for addon_key in ["csn_rem", "hud_control", "uid_rem"] {
                     if let Some(&enabled) = g_cfg.addons.get(addon_key) {
                         aurora_addons.push(AuroraAddonStatus {
@@ -2328,6 +2363,79 @@ mod tests {
             check_environment_for_settings(&settings, Some("neverness-to-everness"), true);
         assert_eq!(nte_checks.len(), 1);
         assert_eq!(nte_checks[0].engine.as_deref(), Some(ENGINE_UE_PAK));
+
+        // Everlight readiness must recognize persistent Aurora/Bin/sp/Everlight.asi even after exit cleanup,
+        // and conflict scanning must detect winmm.dll even without runtime dbghelp.dll.
+        let aurora_dir = root.join("Aurora");
+        let bin_sp = aurora_dir.join("Bin").join("sp");
+        let game_root = root.join("SilverPalaceLauncherCN").join("Silver Palace");
+        let sp_mods = game_root
+            .join("SilverPalace")
+            .join("Content")
+            .join("Paks")
+            .join("AuroraMods");
+        let win64_dir = game_root
+            .join("SilverPalace")
+            .join("Binaries")
+            .join("Win64");
+        fs::create_dir_all(&bin_sp).unwrap();
+        fs::create_dir_all(&sp_mods).unwrap();
+        fs::create_dir_all(&win64_dir).unwrap();
+        fs::write(aurora_dir.join("Aurora.exe"), b"stub").unwrap();
+        fs::write(bin_sp.join("Everlight.asi"), b"stub").unwrap();
+
+        let sp_game = crate::games::get_game(&settings, "silver-palace").unwrap();
+        let mut sp_settings = settings.clone();
+        sp_settings.aurora_root = Some(aurora_dir.to_string_lossy().to_string());
+        let mut sp_cfg_info = AuroraConfigInfo::default();
+        sp_cfg_info.app_location = Some(aurora_dir.join("Aurora.exe").to_string_lossy().to_string());
+        sp_cfg_info.games.insert(
+            "sp".to_string(),
+            AuroraGameConfigInfo {
+                game_path: Some(game_root.to_string_lossy().to_string()),
+                addons: HashMap::new(),
+            },
+        );
+
+        let mods_str = sp_mods.to_string_lossy().to_string();
+        let ready_check = build_ue_environment_check(
+            &sp_settings,
+            &sp_game,
+            &mods_str,
+            None,
+            None,
+            Some(&sp_cfg_info),
+            false,
+        );
+        assert_eq!(ready_check.everlight_ready, Some(true));
+        assert!(ready_check.conflicting_win64_files.is_empty());
+
+        // Case 2: manual winmm.dll without dbghelp.dll should still be flagged.
+        fs::write(win64_dir.join("winmm.dll"), b"stub").unwrap();
+        let conflict_check = build_ue_environment_check(
+            &sp_settings,
+            &sp_game,
+            &mods_str,
+            None,
+            None,
+            Some(&sp_cfg_info),
+            false,
+        );
+        assert_eq!(conflict_check.everlight_ready, Some(true));
+        assert_eq!(conflict_check.conflicting_win64_files, vec!["winmm.dll"]);
+
+        // Case 3: missing persistent Everlight.asi and no live Win64/Everlight/Everlight.asi -> false.
+        let _ = fs::remove_file(bin_sp.join("Everlight.asi"));
+        let missing_check = build_ue_environment_check(
+            &sp_settings,
+            &sp_game,
+            &mods_str,
+            None,
+            None,
+            Some(&sp_cfg_info),
+            false,
+        );
+        assert_eq!(missing_check.everlight_ready, Some(false));
 
         let _ = fs::remove_dir_all(&root);
     }
