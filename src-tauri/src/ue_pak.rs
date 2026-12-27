@@ -1854,13 +1854,82 @@ pub fn parse_spf_mod_ini(mod_path: &Path) -> (Vec<ModHotkey>, Option<AuroraModMe
     (hotkeys, fallback_meta, rel_files)
 }
 
+fn extract_hotkeys_from_utoc_index(
+    utoc_path: &Path,
+    rel_utoc: &str,
+    index: &UtocIndex,
+    seen: &mut HashSet<(String, String)>,
+    results: &mut Vec<(u8, ModHotkey)>,
+) {
+    const MAX_ASSET_BYTES: u64 = 4 * 1024 * 1024;
+    const PREFIX_READ_BYTES: usize = 256 * 1024;
+
+    let ucas_path = utoc_path.with_extension("ucas");
+    if !ucas_path.is_file() {
+        return;
+    }
+    let Ok(mut ucas_file) = fs::File::open(&ucas_path) else {
+        return;
+    };
+
+    for (asset_path, chunk_idx) in &index.files {
+        if !asset_path.to_ascii_lowercase().ends_with(".uasset") {
+            continue;
+        }
+        let Some(&(off, len)) = index.offset_lengths.get(*chunk_idx) else {
+            continue;
+        };
+        if len == 0 || len > MAX_ASSET_BYTES {
+            continue;
+        }
+        let Some(chunk) = read_utoc_chunk_prefix(
+            &mut ucas_file,
+            off,
+            len,
+            index.comp_block_size,
+            &index.comp_blocks,
+            PREFIX_READ_BYTES,
+        ) else {
+            continue;
+        };
+        let Some(names) = parse_zen_package_namemap(&chunk) else {
+            continue;
+        };
+        if !names.iter().any(|n| is_ue_input_api_name(n)) {
+            continue;
+        }
+        let asset_stem = Path::new(asset_path)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(asset_path)
+            .to_string();
+        for n in &names {
+            let Some((token, hint_kind, group)) = map_ue_ekey_name(n) else {
+                continue;
+            };
+            let dedup_key = (asset_stem.to_ascii_lowercase(), token.to_ascii_lowercase());
+            if seen.insert(dedup_key) {
+                results.push((
+                    group,
+                    ModHotkey {
+                        section: asset_stem.clone(),
+                        key: token.to_string(),
+                        key_type: Some("ue-blueprint".to_string()),
+                        hint_kind: hint_kind.map(str::to_string),
+                        source_file: Some(rel_utoc.to_string()),
+                        line: None,
+                    },
+                ));
+            }
+        }
+    }
+}
+
 /// Offline zero-injection extractor for UE5 IoStore (`.utoc` + `.ucas`) Blueprint hotkeys.
 /// Parses unencrypted/uncompressed Zen Package `FNameMap` tables of `.uasset` entries that
 /// reference UE input detection APIs, mapping exact `EKeys` names into ModDeck key tokens.
 pub fn extract_ue_pak_hotkeys(mod_path: &Path) -> Vec<ModHotkey> {
     const MAX_UTOCS_PER_MOD: usize = 16;
-    const MAX_ASSET_BYTES: u64 = 4 * 1024 * 1024;
-    const PREFIX_READ_BYTES: usize = 256 * 1024;
 
     let mut utoc_paths: Vec<PathBuf> = Vec::new();
     for entry in WalkDir::new(mod_path)
@@ -1897,14 +1966,7 @@ pub fn extract_ue_pak_hotkeys(mod_path: &Path) -> Vec<ModHotkey> {
     let mut seen: HashSet<(String, String)> = HashSet::new();
 
     for utoc_path in utoc_paths {
-        let ucas_path = utoc_path.with_extension("ucas");
-        if !ucas_path.is_file() {
-            continue;
-        }
         let Some(index) = parse_utoc_index(&utoc_path) else {
-            continue;
-        };
-        let Ok(mut ucas_file) = fs::File::open(&ucas_path) else {
             continue;
         };
         let rel_utoc = utoc_path
@@ -1917,58 +1979,7 @@ pub fn extract_ue_pak_hotkeys(mod_path: &Path) -> Vec<ModHotkey> {
                     .unwrap_or_default()
                     .to_string()
             });
-
-        for (asset_path, chunk_idx) in index.files {
-            if !asset_path.to_ascii_lowercase().ends_with(".uasset") {
-                continue;
-            }
-            let Some(&(off, len)) = index.offset_lengths.get(chunk_idx) else {
-                continue;
-            };
-            if len == 0 || len > MAX_ASSET_BYTES {
-                continue;
-            }
-            let Some(chunk) = read_utoc_chunk_prefix(
-                &mut ucas_file,
-                off,
-                len,
-                index.comp_block_size,
-                &index.comp_blocks,
-                PREFIX_READ_BYTES,
-            ) else {
-                continue;
-            };
-            let Some(names) = parse_zen_package_namemap(&chunk) else {
-                continue;
-            };
-            if !names.iter().any(|n| is_ue_input_api_name(n)) {
-                continue;
-            }
-            let asset_stem = Path::new(&asset_path)
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or(&asset_path)
-                .to_string();
-            for n in &names {
-                let Some((token, hint_kind, group)) = map_ue_ekey_name(n) else {
-                    continue;
-                };
-                let dedup_key = (asset_stem.to_ascii_lowercase(), token.to_ascii_lowercase());
-                if seen.insert(dedup_key) {
-                    results.push((
-                        group,
-                        ModHotkey {
-                            section: asset_stem.clone(),
-                            key: token.to_string(),
-                            key_type: Some("ue-blueprint".to_string()),
-                            hint_kind: hint_kind.map(str::to_string),
-                            source_file: Some(rel_utoc.clone()),
-                            line: None,
-                        },
-                    ));
-                }
-            }
-        }
+        extract_hotkeys_from_utoc_index(&utoc_path, &rel_utoc, &index, &mut seen, &mut results);
     }
 
     results.sort_by(|a, b| {
@@ -2811,6 +2822,15 @@ pub fn audit_ue_pak_conflicts_with_context(
 
     // 5. Layer 2: Unencrypted `.pak` & enabled UE5 IoStore `.utoc` overlapping asset path collision
     // (consolidated per mod group; only live `.pak` files are inspected, never `.pak.disabled`).
+    // Parse SPF `mod.ini` once per mod, and reuse each parsed `UtocIndex` for single-pass hotkey extraction.
+    let spf_hotkeys_by_mod: Vec<Vec<ModHotkey>> = enabled_mods
+        .iter()
+        .map(|m| parse_spf_mod_ini(&m.mod_dir).0)
+        .collect();
+    let mut utoc_hotkeys_by_mod: Vec<Vec<(u8, ModHotkey)>> =
+        vec![Vec::new(); enabled_mods.len()];
+    let mut utoc_hotkey_seen_by_mod: Vec<HashSet<(String, String)>> =
+        vec![HashSet::new(); enabled_mods.len()];
     let mut strong_collision_pairs: HashSet<(String, String)> = exact_collision_pairs.clone();
     let mut asset_owners: HashMap<String, (String, Vec<(usize, String)>)> = HashMap::new();
     for (idx, m) in enabled_mods.iter().enumerate() {
@@ -2829,6 +2849,25 @@ pub fn audit_ue_pak_conflicts_with_context(
             let utoc_path = abs_path.with_extension("utoc");
             if utoc_path.is_file() {
                 if let Some(index) = parse_utoc_index(&utoc_path) {
+                    if spf_hotkeys_by_mod[idx].is_empty() {
+                        let rel_utoc = utoc_path
+                            .strip_prefix(&m.mod_dir)
+                            .map(|p| p.to_string_lossy().replace('\\', "/"))
+                            .unwrap_or_else(|_| {
+                                utoc_path
+                                    .file_name()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or_default()
+                                    .to_string()
+                            });
+                        extract_hotkeys_from_utoc_index(
+                            &utoc_path,
+                            &rel_utoc,
+                            &index,
+                            &mut utoc_hotkey_seen_by_mod[idx],
+                            &mut utoc_hotkeys_by_mod[idx],
+                        );
+                    }
                     for (asset_rel, _chunk_idx) in index.files {
                         let lower = asset_rel.to_ascii_lowercase();
                         if !lower.ends_with(".uasset") && !lower.ends_with(".umap") {
@@ -3330,14 +3369,19 @@ pub fn audit_ue_pak_conflicts_with_context(
         }
     }
 
-    // 10. UE Pak hotkey collision audit (authoritative SPF `mod.ini`, fallback to `.utoc` blueprint extraction)
+    // 10. UE Pak hotkey collision audit (single-pass: authoritative SPF `mod.ini`, fallback to `.utoc` blueprint extraction)
     let mut hotkey_owners: HashMap<String, (String, Vec<(usize, ModHotkey)>)> = HashMap::new();
-    for (idx, m) in enabled_mods.iter().enumerate() {
-        let (spf_hotkeys, _, _) = parse_spf_mod_ini(&m.mod_dir);
-        let hotkeys = if !spf_hotkeys.is_empty() {
-            spf_hotkeys
+    for idx in 0..enabled_mods.len() {
+        let hotkeys: Vec<ModHotkey> = if !spf_hotkeys_by_mod[idx].is_empty() {
+            spf_hotkeys_by_mod[idx].clone()
         } else {
-            extract_ue_pak_hotkeys(&m.mod_dir)
+            let mut extracted = std::mem::take(&mut utoc_hotkeys_by_mod[idx]);
+            extracted.sort_by(|a, b| {
+                a.0.cmp(&b.0)
+                    .then_with(|| a.1.section.to_lowercase().cmp(&b.1.section.to_lowercase()))
+                    .then_with(|| a.1.key.cmp(&b.1.key))
+            });
+            extracted.into_iter().map(|(_, hk)| hk).collect()
         };
         for hk in hotkeys {
             if hk.hint_kind.as_deref() == Some("modifier-hold") {
@@ -3367,11 +3411,26 @@ pub fn audit_ue_pak_conflicts_with_context(
             .map(|(i, _)| enabled_mods[*i].character_folder.as_str())
             .collect();
         let is_intra = chars.len() == 1 && !chars.contains(VIRTUAL_UNCATEGORIZED_FOLDER);
-        let locations: Vec<ConflictAuditModLocation> = entries
+        let any_utility = !is_intra
+            && entries.iter().any(|(i, _)| {
+                crate::roster::infer_character_kind(
+                    game_id,
+                    &enabled_mods[*i].character_folder,
+                    None,
+                    None,
+                ) == "utility"
+            });
+        let mut locations: Vec<ConflictAuditModLocation> = entries
             .iter()
             .map(|(i, hk)| {
                 let m = &enabled_mods[*i];
                 let fallback_rel = m.live_paks.first().map(|(r, _)| r.clone()).unwrap_or_default();
+                let is_utility = crate::roster::infer_character_kind(
+                    game_id,
+                    &m.character_folder,
+                    None,
+                    None,
+                ) == "utility";
                 ConflictAuditModLocation {
                     character_folder: m.character_folder.clone(),
                     folder_name: m.folder_name.clone(),
@@ -3380,10 +3439,23 @@ pub fn audit_ue_pak_conflicts_with_context(
                     line: hk.line.unwrap_or(0),
                     section: Some(hk.section.clone()),
                     snippet: None,
-                    unguarded: Some(is_intra),
+                    unguarded: Some(if is_intra {
+                        true
+                    } else if any_utility {
+                        is_utility
+                    } else {
+                        false
+                    }),
                 }
             })
             .collect();
+        if any_utility {
+            locations.sort_by(|a, b| {
+                b.unguarded
+                    .unwrap_or(false)
+                    .cmp(&a.unguarded.unwrap_or(false))
+            });
+        }
         if is_intra {
             items.push(GameConflictAuditItem {
                 id: next_id("hotkey"),
@@ -3401,6 +3473,28 @@ pub fn audit_ue_pak_conflicts_with_context(
                     "Multiple enabled UE Pak mods for this character bind the same key (via SPF mod.ini or Blueprint) and may trigger together.".to_string()
                 } else {
                     "同一角色下多个已启用的 UE Pak Mod 绑定了相同按键（来自 SPF mod.ini 或蓝图），游戏内按键时可能同时触发。".to_string()
+                }),
+                hash: None,
+                filter_index: None,
+                locations,
+            });
+        } else if any_utility {
+            items.push(GameConflictAuditItem {
+                id: next_id("hotkey"),
+                severity: "warning".to_string(),
+                category: "hotkey-collision".to_string(),
+                scope: Some("cross".to_string()),
+                hotkey: Some(display_key.clone()),
+                register: None,
+                message: if is_en {
+                    format!("Global/utility UE hotkey conflict: {display_key} ({} mods)", entries.len())
+                } else {
+                    format!("全局/功能类 UE 热键冲突：{display_key}（涉及 {} 个 Mod）", entries.len())
+                },
+                detail: Some(if is_en {
+                    "A utility/global UE mod shares this hotkey with character mods; main library flags the utility category with a blue keyboard badge.".to_string()
+                } else {
+                    "功能/全局类 UE Mod 与角色 Mod 共用了此热键；主界面仅在功能类源头分类上标蓝色键盘提醒。".to_string()
                 }),
                 hash: None,
                 filter_index: None,
@@ -4396,6 +4490,14 @@ mod tests {
         write_synthetic_utoc_ucas(&feys, "Feys_100_P", &[("BP_Feys.uasset", bp_slash.clone())]);
         write_synthetic_utoc_ucas(&munin, "Munin_100_P", &[("BP_Munin.uasset", bp_slash)]);
 
+        // Utility category (`功能`) sharing F8 with character `菲斯` -> warning + cross + unguarded on utility only
+        let util = mods_dir.join("功能").join("Global_Helper");
+        let feys_f8 = mods_dir.join("AU GRP - 菲斯").join("Feys_F8");
+        write_trio(&util, "Global_Helper_100_P", false);
+        write_trio(&feys_f8, "Feys_F8_100_P", false);
+        fs::write(util.join("mod.ini"), "[Mod]\r\nformat=1\r\n[T]\r\nkey=F8\r\n").unwrap();
+        fs::write(feys_f8.join("mod.ini"), "[Mod]\r\nformat=1\r\n[T]\r\nkey=F8\r\n").unwrap();
+
         let report = audit_ue_pak_conflicts_with_context(
             "silver-palace",
             &mods_dir,
@@ -4420,8 +4522,8 @@ mod tests {
             .iter()
             .filter(|i| i.category == "hotkey-collision")
             .collect();
-        // Only NumPad1 (intra warning) and / (cross info); LeftAlt modifier-hold must be ignored.
-        assert_eq!(hk_items.len(), 2, "got: {hk_items:?}");
+        // NumPad1 (intra warning), F8 (utility cross warning), / (character cross info); LeftAlt ignored.
+        assert_eq!(hk_items.len(), 3, "got: {hk_items:?}");
 
         let intra_hk = hk_items
             .iter()
@@ -4431,6 +4533,17 @@ mod tests {
         assert_eq!(intra_hk.scope.as_deref(), Some("intra"));
         assert_eq!(intra_hk.locations.len(), 2);
         assert!(intra_hk.locations.iter().all(|l| l.file == "mod.ini"));
+
+        let util_hk = hk_items
+            .iter()
+            .find(|i| i.hotkey.as_deref() == Some("F8"))
+            .expect("utility F8 hotkey conflict");
+        assert_eq!(util_hk.severity, "warning");
+        assert_eq!(util_hk.scope.as_deref(), Some("cross"));
+        assert_eq!(util_hk.locations.len(), 2);
+        assert_eq!(util_hk.locations[0].character_folder, "功能");
+        assert_eq!(util_hk.locations[0].unguarded, Some(true));
+        assert_eq!(util_hk.locations[1].unguarded, Some(false));
 
         let cross_hk = hk_items
             .iter()

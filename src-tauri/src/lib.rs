@@ -828,40 +828,55 @@ fn snapshot_for_game(state: &InnerState, game_id: &str) -> Result<Option<GameSna
 }
 
 #[tauri::command]
-fn bootstrap(state: State<'_, AppState>) -> Bootstrap {
-    let mut guard = state.0.lock().expect("state lock");
-    let games = get_all_games(&guard.settings);
-    let active_id = guard.settings.active_game_id.clone();
-    if mark_roster_initialized(&mut guard.metadata, &active_id) {
-        let _ = save_metadata(&guard.base_dir, &guard.metadata);
+async fn bootstrap(state: State<'_, AppState>) -> Result<Bootstrap, String> {
+    let (base_dir, settings, mut metadata, just_updated_from) = {
+        let mut guard = state.0.lock().expect("state lock");
+        (
+            guard.base_dir.clone(),
+            guard.settings.clone(),
+            guard.metadata.clone(),
+            guard.pending_updated_from.take(),
+        )
+    };
+    let (boot, updated_meta) = tauri::async_runtime::spawn_blocking(move || {
+        let games = get_all_games(&settings);
+        let active_id = settings.active_game_id.clone();
+        let meta_dirty = mark_roster_initialized(&mut metadata, &active_id);
+        if meta_dirty {
+            let _ = save_metadata(&base_dir, &metadata);
+        }
+        let snapshot = get_game(&settings, &active_id).map(|g| {
+            let gs = settings.games.get(&g.id).cloned().unwrap_or_default();
+            build_snapshot(&base_dir, &g, &gs, &metadata, &settings)
+        });
+        let prefer_en = is_non_zh_effective_locale(&settings.ui.language);
+        let roster_cache = roster::load_roster_cache(&base_dir);
+        let roster_map = roster::get_roster_map(&games, roster_cache.as_ref(), prefer_en);
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+        let custom_locales = load_custom_locales(exe_dir.as_deref(), &base_dir);
+        (
+            Bootstrap {
+                pending_preset_count: 0,
+                settings,
+                games,
+                snapshot,
+                app_version: env!("CARGO_PKG_VERSION").to_string(),
+                just_updated_from,
+                roster_map,
+                custom_locales,
+            },
+            if meta_dirty { Some(metadata) } else { None },
+        )
+    })
+    .await
+    .map_err(|e| format!("Bootstrap task failed: {e}"))?;
+    if let Some(meta) = updated_meta {
+        let mut guard = state.0.lock().expect("state lock");
+        guard.metadata = meta;
     }
-    let snapshot = get_game(&guard.settings, &active_id).map(|g| {
-        let gs = guard
-            .settings
-            .games
-            .get(&g.id)
-            .cloned()
-            .unwrap_or_default();
-        build_snapshot(&guard.base_dir, &g, &gs, &guard.metadata, &guard.settings)
-    });
-    let prefer_en = is_non_zh_effective_locale(&guard.settings.ui.language);
-    let roster_cache = roster::load_roster_cache(&guard.base_dir);
-    let roster_map = roster::get_roster_map(&games, roster_cache.as_ref(), prefer_en);
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
-    let custom_locales = load_custom_locales(exe_dir.as_deref(), &guard.base_dir);
-    let just_updated_from = guard.pending_updated_from.take();
-    Bootstrap {
-        pending_preset_count: 0,
-        settings: guard.settings.clone(),
-        games,
-        snapshot,
-        app_version: env!("CARGO_PKG_VERSION").to_string(),
-        just_updated_from,
-        roster_map,
-        custom_locales,
-    }
+    Ok(boot)
 }
 
 #[tauri::command]
@@ -915,60 +930,96 @@ fn switch_game(
 }
 
 #[tauri::command]
-fn scan_game(state: State<'_, AppState>, game_id: String) -> Result<Option<GameSnapshot>, String> {
-    let mut guard = state.0.lock().expect("state lock");
-    let game = get_game(&guard.settings, &game_id)
-        .ok_or_else(|| format!("Unknown game: {game_id}"))?;
-    if mark_roster_initialized(&mut guard.metadata, &game.id) {
-        let _ = save_metadata(&guard.base_dir, &guard.metadata);
+async fn scan_game(
+    state: State<'_, AppState>,
+    game_id: String,
+) -> Result<Option<GameSnapshot>, String> {
+    let (base_dir, settings, mut metadata, game) = {
+        let guard = state.0.lock().expect("state lock");
+        let game = get_game(&guard.settings, &game_id)
+            .ok_or_else(|| format!("Unknown game: {game_id}"))?;
+        (
+            guard.base_dir.clone(),
+            guard.settings.clone(),
+            guard.metadata.clone(),
+            game,
+        )
+    };
+    let (snapshot, updated_meta) = tauri::async_runtime::spawn_blocking(move || {
+        let meta_dirty = mark_roster_initialized(&mut metadata, &game.id);
+        if meta_dirty {
+            let _ = save_metadata(&base_dir, &metadata);
+        }
+        let gs = settings.games.get(&game.id).cloned().unwrap_or_default();
+        let snap = build_snapshot(&base_dir, &game, &gs, &metadata, &settings);
+        (Some(snap), if meta_dirty { Some(metadata) } else { None })
+    })
+    .await
+    .map_err(|e| format!("Scan task failed: {e}"))?;
+    if let Some(meta) = updated_meta {
+        let mut guard = state.0.lock().expect("state lock");
+        guard.metadata = meta;
     }
-    snapshot_for_game(&guard, &game.id)
+    Ok(snapshot)
 }
 
 #[tauri::command]
-fn get_mods(
+async fn get_mods(
     state: State<'_, AppState>,
     game_id: String,
     character_folder: String,
 ) -> Result<Vec<ModInfo>, String> {
-    let guard = state.0.lock().expect("state lock");
-    let gs = guard
-        .settings
-        .games
-        .get(&game_id)
-        .ok_or_else(|| format!("Unknown game: {game_id}"))?;
-    if gs.mods_path.is_empty() {
-        return Ok(Vec::new());
-    }
-    let key = format!("{game_id}:{character_folder}");
-    let custom_order = guard
-        .settings
-        .mod_orders
-        .get(&key)
-        .cloned()
-        .unwrap_or_default();
-    let engine = get_game(&guard.settings, &game_id)
-        .map(|g| games::effective_game_engine(&g, Some(gs)))
-        .unwrap_or(models::ENGINE_XXMI);
-    if engine == models::ENGINE_UE_PAK {
-        return ue_pak::list_ue_pak_mods(
-            Path::new(&gs.mods_path),
+    let (mods_path, sort_mods, custom_order, ignored, engine) = {
+        let guard = state.0.lock().expect("state lock");
+        let gs = guard
+            .settings
+            .games
+            .get(&game_id)
+            .ok_or_else(|| format!("Unknown game: {game_id}"))?;
+        if gs.mods_path.is_empty() {
+            return Ok(Vec::new());
+        }
+        let key = format!("{game_id}:{character_folder}");
+        let custom_order = guard
+            .settings
+            .mod_orders
+            .get(&key)
+            .cloned()
+            .unwrap_or_default();
+        let engine = get_game(&guard.settings, &game_id)
+            .map(|g| games::effective_game_engine(&g, Some(gs)))
+            .unwrap_or(models::ENGINE_XXMI);
+        (
+            gs.mods_path.clone(),
+            guard.settings.ui.sort_mods.clone(),
+            custom_order,
+            guard.settings.ui.ignored_mod_dirs.clone(),
+            engine,
+        )
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        if engine == models::ENGINE_UE_PAK {
+            return ue_pak::list_ue_pak_mods(
+                Path::new(&mods_path),
+                &character_folder,
+                &sort_mods,
+                &custom_order,
+                &ignored,
+            );
+        }
+        list_mods(
+            Path::new(&mods_path),
             &character_folder,
-            &guard.settings.ui.sort_mods,
+            &sort_mods,
             &custom_order,
-            &guard.settings.ui.ignored_mod_dirs,
-        );
-    }
-    list_mods(
-        Path::new(&gs.mods_path),
-        &character_folder,
-        &guard.settings.ui.sort_mods,
-        &custom_order,
-    )
+        )
+    })
+    .await
+    .map_err(|e| format!("List mods task failed: {e}"))?
 }
 
 #[tauri::command]
-fn toggle_mod_cmd(
+async fn toggle_mod_cmd(
     app: AppHandle,
     state: State<'_, AppState>,
     game_id: String,
@@ -976,143 +1027,153 @@ fn toggle_mod_cmd(
     mod_folder: String,
     enable: bool,
     exclusive: bool,
-) -> ToggleResult {
-    let mut guard = state.0.lock().expect("state lock");
-    let Some(mods_path_str) = guard.settings.games.get(&game_id).map(|g| g.mods_path.clone()) else {
-        return ToggleResult {
-            ok: false,
-            reloaded: None,
-            requires_restart: None,
-            error: Some(format!("Unknown game: {game_id}")),
-        };
-    };
-    if mods_path_str.is_empty() {
-        return ToggleResult {
-            ok: false,
-            reloaded: None,
-            requires_restart: None,
-            error: Some("Mods path not configured".into()),
-        };
-    }
-    let engine = get_game(&guard.settings, &game_id)
-        .map(|g| games::effective_game_engine(&g, guard.settings.games.get(&game_id)))
-        .unwrap_or(models::ENGINE_XXMI);
-    mark_internal_fs_mutation();
-    if engine == models::ENGINE_UE_PAK {
-        let ignored = guard.settings.ui.ignored_mod_dirs.clone();
-        return match ue_pak::toggle_ue_pak_mod(
-            Path::new(&mods_path_str),
-            &character_folder,
-            &mod_folder,
-            enable,
-            exclusive,
-            &ignored,
-        ) {
-            Ok(()) => {
-                record_recent_mod(
-                    &mut guard.settings,
-                    &game_id,
-                    &character_folder,
-                    &mod_folder,
-                    &mod_folder,
-                );
-                let _ = save_settings_atomic(&guard.base_dir, &guard.settings);
-                drop(guard);
-                emit_state_changed(&app, Some(&game_id), Some(&character_folder));
-                ToggleResult {
-                    ok: true,
-                    reloaded: Some(false),
-                    requires_restart: Some(true),
-                    error: None,
-                }
-            }
-            Err(err) => ToggleResult {
+) -> Result<ToggleResult, String> {
+    let (mods_path_str, engine, ignored) = {
+        let guard = state.0.lock().expect("state lock");
+        let Some(mods_path_str) = guard.settings.games.get(&game_id).map(|g| g.mods_path.clone()) else {
+            return Ok(ToggleResult {
                 ok: false,
                 reloaded: None,
                 requires_restart: None,
-                error: Some(err),
-            },
+                error: Some(format!("Unknown game: {game_id}")),
+            });
         };
-    }
-    match fs_toggle_mod(
-        Path::new(&mods_path_str),
-        &character_folder,
-        &mod_folder,
-        enable,
-        exclusive,
-    ) {
-        Ok(()) => {
-            let base_name = if mod_folder.len() >= 9
-                && mod_folder.as_bytes()[..9].eq_ignore_ascii_case(b"disabled_")
-            {
-                mod_folder[9..].to_string()
-            } else {
-                mod_folder.clone()
-            };
-            let recent_folder = if enable {
-                base_name.clone()
-            } else {
-                format!("DISABLED_{base_name}")
-            };
-            record_recent_mod(
-                &mut guard.settings,
-                &game_id,
-                &character_folder,
-                &recent_folder,
-                &base_name,
-            );
-            let _ = save_settings_atomic(&guard.base_dir, &guard.settings);
-            let auto_reload =
-                guard.settings.ui.auto_reload_mod_toggle || guard.settings.ui.auto_reload_f10;
-            if !auto_reload {
-                guard
-                    .pending_queue
-                    .record_mod_toggle(&game_id, &character_folder, &mod_folder, enable);
-            }
-            drop(guard);
-            let scheduled = schedule_auto_reload(&app, AutoReloadKind::ModToggle, &game_id);
-            let reloaded = Some(scheduled);
-            emit_state_changed(&app, Some(&game_id), Some(&character_folder));
-            ToggleResult {
-                ok: true,
-                reloaded,
+        if mods_path_str.is_empty() {
+            return Ok(ToggleResult {
+                ok: false,
+                reloaded: None,
                 requires_restart: None,
-                error: None,
-            }
+                error: Some("Mods path not configured".into()),
+            });
         }
-        Err(err) => ToggleResult {
+        let engine = get_game(&guard.settings, &game_id)
+            .map(|g| games::effective_game_engine(&g, guard.settings.games.get(&game_id)))
+            .unwrap_or(models::ENGINE_XXMI);
+        let ignored = guard.settings.ui.ignored_mod_dirs.clone();
+        (mods_path_str, engine, ignored)
+    };
+
+    mark_internal_fs_mutation();
+    let cf_fs = character_folder.clone();
+    let mf_fs = mod_folder.clone();
+    let fs_res = tauri::async_runtime::spawn_blocking(move || {
+        if engine == models::ENGINE_UE_PAK {
+            ue_pak::toggle_ue_pak_mod(
+                Path::new(&mods_path_str),
+                &cf_fs,
+                &mf_fs,
+                enable,
+                exclusive,
+                &ignored,
+            )
+        } else {
+            fs_toggle_mod(Path::new(&mods_path_str), &cf_fs, &mf_fs, enable, exclusive)
+        }
+    })
+    .await
+    .map_err(|e| format!("Toggle task failed: {e}"))?;
+
+    if let Err(err) = fs_res {
+        return Ok(ToggleResult {
             ok: false,
             reloaded: None,
             requires_restart: None,
             error: Some(err),
-        },
+        });
     }
+
+    if engine == models::ENGINE_UE_PAK {
+        {
+            let mut guard = state.0.lock().expect("state lock");
+            record_recent_mod(
+                &mut guard.settings,
+                &game_id,
+                &character_folder,
+                &mod_folder,
+                &mod_folder,
+            );
+            let _ = save_settings_atomic(&guard.base_dir, &guard.settings);
+        }
+        emit_state_changed(&app, Some(&game_id), Some(&character_folder));
+        return Ok(ToggleResult {
+            ok: true,
+            reloaded: Some(false),
+            requires_restart: Some(true),
+            error: None,
+        });
+    }
+
+    {
+        let mut guard = state.0.lock().expect("state lock");
+        let base_name = if mod_folder.len() >= 9
+            && mod_folder.as_bytes()[..9].eq_ignore_ascii_case(b"disabled_")
+        {
+            mod_folder[9..].to_string()
+        } else {
+            mod_folder.clone()
+        };
+        let recent_folder = if enable {
+            base_name.clone()
+        } else {
+            format!("DISABLED_{base_name}")
+        };
+        record_recent_mod(
+            &mut guard.settings,
+            &game_id,
+            &character_folder,
+            &recent_folder,
+            &base_name,
+        );
+        let _ = save_settings_atomic(&guard.base_dir, &guard.settings);
+        let auto_reload =
+            guard.settings.ui.auto_reload_mod_toggle || guard.settings.ui.auto_reload_f10;
+        if !auto_reload {
+            guard
+                .pending_queue
+                .record_mod_toggle(&game_id, &character_folder, &mod_folder, enable);
+        }
+    }
+    let scheduled = schedule_auto_reload(&app, AutoReloadKind::ModToggle, &game_id);
+    emit_state_changed(&app, Some(&game_id), Some(&character_folder));
+    Ok(ToggleResult {
+        ok: true,
+        reloaded: Some(scheduled),
+        requires_restart: None,
+        error: None,
+    })
 }
 
 #[tauri::command]
-fn get_mod_details_cmd(
+async fn get_mod_details_cmd(
     state: State<'_, AppState>,
     game_id: String,
     character_folder: String,
     mod_folder: String,
 ) -> Result<ModDetails, String> {
-    let guard = state.0.lock().expect("state lock");
-    let gs = guard
-        .settings
-        .games
-        .get(&game_id)
-        .ok_or_else(|| format!("Unknown game: {game_id}"))?;
-    let engine = get_game(&guard.settings, &game_id)
-        .map(|g| games::effective_game_engine(&g, Some(gs)))
-        .unwrap_or(models::ENGINE_XXMI);
-    if engine == models::ENGINE_UE_PAK {
-        return ue_pak::get_ue_pak_mod_details(
-            Path::new(&gs.mods_path),
-            &character_folder,
-            &mod_folder,
-        );
-    }
-    get_mod_details(Path::new(&gs.mods_path), &character_folder, &mod_folder)
+    let (mods_path, engine) = {
+        let guard = state.0.lock().expect("state lock");
+        let gs = guard
+            .settings
+            .games
+            .get(&game_id)
+            .ok_or_else(|| format!("Unknown game: {game_id}"))?;
+        let engine = get_game(&guard.settings, &game_id)
+            .map(|g| games::effective_game_engine(&g, Some(gs)))
+            .unwrap_or(models::ENGINE_XXMI);
+        (gs.mods_path.clone(), engine)
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        if engine == models::ENGINE_UE_PAK {
+            return ue_pak::get_ue_pak_mod_details(
+                Path::new(&mods_path),
+                &character_folder,
+                &mod_folder,
+            );
+        }
+        get_mod_details(Path::new(&mods_path), &character_folder, &mod_folder)
+    })
+    .await
+    .map_err(|e| format!("Mod details task failed: {e}"))?
 }
 
 #[tauri::command]
@@ -2284,13 +2345,20 @@ fn open_environment_folder(
 }
 
 #[tauri::command]
-fn clear_shader_cache(state: State<'_, AppState>, game_id: String) -> ClearShaderCacheResult {
+async fn clear_shader_cache(
+    state: State<'_, AppState>,
+    game_id: String,
+) -> Result<ClearShaderCacheResult, String> {
     let settings = {
         let guard = state.0.lock().expect("state lock");
         guard.settings.clone()
     };
     let is_en = is_non_zh_effective_locale(&settings.ui.language);
-    detect::clear_shader_cache_for_game(&settings, &game_id, is_en)
+    tauri::async_runtime::spawn_blocking(move || {
+        detect::clear_shader_cache_for_game(&settings, &game_id, is_en)
+    })
+    .await
+    .map_err(|e| format!("Clear cache task failed: {e}"))
 }
 
 #[tauri::command]
@@ -3209,29 +3277,32 @@ fn analyze_mod_ini(
 }
 
 #[tauri::command]
-fn scan_character_hash_conflicts(
+async fn scan_character_hash_conflicts(
     state: State<'_, AppState>,
     game_id: String,
     character_folder: String,
 ) -> Result<Vec<CharacterHashConflict>, String> {
-    let guard = state.0.lock().expect("state lock");
-    let engine = get_game(&guard.settings, &game_id)
-        .map(|g| games::effective_game_engine(&g, guard.settings.games.get(&game_id)))
-        .unwrap_or(models::ENGINE_XXMI);
-    if engine == models::ENGINE_UE_PAK {
+    let (engine, mods_path) = {
+        let guard = state.0.lock().expect("state lock");
+        let engine = get_game(&guard.settings, &game_id)
+            .map(|g| games::effective_game_engine(&g, guard.settings.games.get(&game_id)))
+            .unwrap_or(models::ENGINE_XXMI);
+        let mods_path = guard
+            .settings
+            .games
+            .get(&game_id)
+            .map(|g| g.mods_path.trim().to_string())
+            .unwrap_or_default();
+        (engine, mods_path)
+    };
+    if engine == models::ENGINE_UE_PAK || mods_path.is_empty() {
         return Ok(Vec::new());
     }
-    let mods_path = guard
-        .settings
-        .games
-        .get(&game_id)
-        .map(|g| g.mods_path.trim().to_string())
-        .unwrap_or_default();
-    drop(guard);
-    if mods_path.is_empty() {
-        return Ok(Vec::new());
-    }
-    ini_analysis::scan_character_hash_conflicts(Path::new(&mods_path), &character_folder)
+    tauri::async_runtime::spawn_blocking(move || {
+        ini_analysis::scan_character_hash_conflicts(Path::new(&mods_path), &character_folder)
+    })
+    .await
+    .map_err(|e| format!("Hash conflict scan failed: {e}"))?
 }
 
 #[derive(serde::Deserialize)]
@@ -3298,70 +3369,77 @@ fn add_variable_ignore_rule(
 }
 
 #[tauri::command]
-fn audit_game_conflicts(state: State<'_, AppState>, game_id: String) -> GameConflictAuditReport {
+async fn audit_game_conflicts(
+    state: State<'_, AppState>,
+    game_id: String,
+) -> Result<GameConflictAuditReport, String> {
     let settings = {
         let guard = state.0.lock().expect("state lock");
         guard.settings.clone()
     };
-    let is_en = is_non_zh_effective_locale(&settings.ui.language);
-    let mods_path = settings
-        .games
-        .get(&game_id)
-        .map(|g| g.mods_path.clone())
-        .unwrap_or_default();
-    let env = detect::check_environment_for_settings(&settings, Some(&game_id), is_en)
-        .into_iter()
-        .next();
-    let game_def = get_game(&settings, &game_id);
-    let game_settings = settings.games.get(&game_id);
-    let engine = game_def
-        .as_ref()
-        .map(|g| games::effective_game_engine(g, game_settings))
-        .unwrap_or(models::ENGINE_XXMI);
-    if engine == models::ENGINE_UE_PAK {
-        let aurora_cfg = detect::read_aurora_config();
-        let aurora_key = game_def.as_ref().and_then(|g| g.aurora_game_key.as_deref());
-        let win64_dir = detect::infer_win64_dir_for_ue(
-            Path::new(&mods_path),
-            game_settings.and_then(|g| g.game_path.as_deref()),
-            aurora_key,
-        );
-        let aurora_game_cfg = aurora_key.and_then(|k| {
-            aurora_cfg
-                .as_ref()
-                .and_then(|c| c.games.get(&k.to_ascii_lowercase()))
-        });
-        let plugin_ctx = ue_pak::UePluginAuditContext {
-            win64_dir,
-            aurora_addons: aurora_game_cfg
-                .map(|g| g.addons.clone())
-                .unwrap_or_default(),
-            aurora_custom_addons: aurora_game_cfg
-                .map(|g| g.custom_addons.clone())
-                .unwrap_or_default(),
-            aurora_custom_addons_toggled: aurora_game_cfg
-                .map(|g| g.custom_addons_toggled)
-                .unwrap_or(false),
-            aurora_injected_plugins: aurora_game_cfg
-                .map(|g| g.injected_plugins.clone())
-                .unwrap_or_default(),
-        };
-        return ue_pak::audit_ue_pak_conflicts_with_context(
+    tauri::async_runtime::spawn_blocking(move || {
+        let is_en = is_non_zh_effective_locale(&settings.ui.language);
+        let mods_path = settings
+            .games
+            .get(&game_id)
+            .map(|g| g.mods_path.clone())
+            .unwrap_or_default();
+        let env = detect::check_environment_for_settings(&settings, Some(&game_id), is_en)
+            .into_iter()
+            .next();
+        let game_def = get_game(&settings, &game_id);
+        let game_settings = settings.games.get(&game_id);
+        let engine = game_def
+            .as_ref()
+            .map(|g| games::effective_game_engine(g, game_settings))
+            .unwrap_or(models::ENGINE_XXMI);
+        if engine == models::ENGINE_UE_PAK {
+            let aurora_cfg = detect::read_aurora_config();
+            let aurora_key = game_def.as_ref().and_then(|g| g.aurora_game_key.as_deref());
+            let win64_dir = detect::infer_win64_dir_for_ue(
+                Path::new(&mods_path),
+                game_settings.and_then(|g| g.game_path.as_deref()),
+                aurora_key,
+            );
+            let aurora_game_cfg = aurora_key.and_then(|k| {
+                aurora_cfg
+                    .as_ref()
+                    .and_then(|c| c.games.get(&k.to_ascii_lowercase()))
+            });
+            let plugin_ctx = ue_pak::UePluginAuditContext {
+                win64_dir,
+                aurora_addons: aurora_game_cfg
+                    .map(|g| g.addons.clone())
+                    .unwrap_or_default(),
+                aurora_custom_addons: aurora_game_cfg
+                    .map(|g| g.custom_addons.clone())
+                    .unwrap_or_default(),
+                aurora_custom_addons_toggled: aurora_game_cfg
+                    .map(|g| g.custom_addons_toggled)
+                    .unwrap_or(false),
+                aurora_injected_plugins: aurora_game_cfg
+                    .map(|g| g.injected_plugins.clone())
+                    .unwrap_or_default(),
+            };
+            return ue_pak::audit_ue_pak_conflicts_with_context(
+                &game_id,
+                Path::new(&mods_path),
+                &settings.ui.ignored_mod_dirs,
+                env,
+                &plugin_ctx,
+                is_en,
+            );
+        }
+        ini_analysis::audit_game_mods_conflicts(
             &game_id,
-            Path::new(&mods_path),
-            &settings.ui.ignored_mod_dirs,
+            &mods_path,
             env,
-            &plugin_ctx,
+            &settings.ui.ignored_mod_dirs,
             is_en,
-        );
-    }
-    ini_analysis::audit_game_mods_conflicts(
-        &game_id,
-        &mods_path,
-        env,
-        &settings.ui.ignored_mod_dirs,
-        is_en,
-    )
+        )
+    })
+    .await
+    .map_err(|e| format!("Conflict audit task failed: {e}"))
 }
 
 #[tauri::command]

@@ -81,6 +81,10 @@ export default function App() {
   const startupUpdateCheckedRef = useRef(false)
   const updateFadeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const updateHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const suppressStateSyncUntilRef = useRef(0)
+  const stateSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const auditSeqRef = useRef(0)
+  const [auditRev, setAuditRev] = useState(0)
   const [parsedImport, setParsedImport] = useState<{
     result: ImportParseResult
     targetCharacter?: string
@@ -138,42 +142,84 @@ export default function App() {
     }
   }, [])
 
+  function markLocalMutation(bumpAudit = true) {
+    suppressStateSyncUntilRef.current = Date.now() + 900
+    if (bumpAudit) {
+      setAuditRev((n) => n + 1)
+    }
+  }
+
   useEffect(() => {
     if (booting) return
     let active = true
-    const unsubscribe = window.moddeck.onStateChanged(() => {
-      void (async () => {
-        try {
-          const data = await window.moddeck.bootstrap()
-          if (!active || !data.snapshot) return
-          setBoot(data)
-          const prevGameId = snapshot?.game.id
-          setSnapshot(data.snapshot)
-          if (prevGameId && prevGameId !== data.snapshot.game.id) {
-            setSelected(null)
-            setMods([])
-            if (view === 'character') setView('library')
-            return
-          }
-          if (selected) {
-            const updated =
-              data.snapshot.characters.find((entry) => entry.folder === selected.folder) ?? null
-            setSelected(updated)
-            if (updated) {
-              const nextMods = await window.moddeck.getMods(data.snapshot.game.id, updated.folder)
-              if (active) setMods(nextMods)
-            } else {
+    const unsubscribe = window.moddeck.onStateChanged((evt) => {
+      if (
+        Date.now() < suppressStateSyncUntilRef.current &&
+        evt?.gameId &&
+        evt.gameId === snapshot?.game.id
+      ) {
+        return
+      }
+      if (stateSyncTimerRef.current) clearTimeout(stateSyncTimerRef.current)
+      stateSyncTimerRef.current = setTimeout(() => {
+        stateSyncTimerRef.current = null
+        if (!active) return
+        void (async () => {
+          try {
+            if (evt?.gameId && evt.gameId === snapshot?.game.id && evt.characterFolder) {
+              const snap = await window.moddeck.scanGame(evt.gameId)
+              if (!active || !snap) return
+              setSnapshot(snap)
+              setAuditRev((n) => n + 1)
+              if (selected && selected.folder === evt.characterFolder) {
+                const updated =
+                  snap.characters.find((entry) => entry.folder === selected.folder) ?? null
+                setSelected(updated)
+                if (updated) {
+                  const nextMods = await window.moddeck.getMods(snap.game.id, updated.folder)
+                  if (active) setMods(nextMods)
+                } else {
+                  setMods([])
+                  if (view === 'character') setView('library')
+                }
+              }
+              return
+            }
+            const data = await window.moddeck.bootstrap()
+            if (!active || !data.snapshot) return
+            setBoot(data)
+            const prevGameId = snapshot?.game.id
+            setSnapshot(data.snapshot)
+            if (prevGameId && prevGameId !== data.snapshot.game.id) {
+              setSelected(null)
               setMods([])
               if (view === 'character') setView('library')
+              return
             }
+            if (selected) {
+              const updated =
+                data.snapshot.characters.find((entry) => entry.folder === selected.folder) ?? null
+              setSelected(updated)
+              if (updated) {
+                const nextMods = await window.moddeck.getMods(data.snapshot.game.id, updated.folder)
+                if (active) setMods(nextMods)
+              } else {
+                setMods([])
+                if (view === 'character') setView('library')
+              }
+            }
+          } catch {
+            // ignore background sync errors
           }
-        } catch {
-          // ignore background sync errors
-        }
-      })()
+        })()
+      }, 120)
     })
     return () => {
       active = false
+      if (stateSyncTimerRef.current) {
+        clearTimeout(stateSyncTimerRef.current)
+        stateSyncTimerRef.current = null
+      }
       unsubscribe()
     }
   }, [booting, snapshot?.game.id, selected?.folder, view])
@@ -473,6 +519,7 @@ export default function App() {
     )
 
     try {
+      markLocalMutation(true)
       const result = await window.moddeck.toggleMod(
         gameId,
         selected.folder,
@@ -515,6 +562,7 @@ export default function App() {
     const folders = targets.map((m) => m.folderName)
     const targetFolderSet = new Set(folders)
     try {
+      markLocalMutation(true)
       const result = await window.moddeck.deleteMods(
         snapshot.game.id,
         characterFolder,
@@ -683,6 +731,7 @@ export default function App() {
     if (!snapshot) return
     setBusy(true)
     try {
+      markLocalMutation(true)
       const res = await window.moddeck.autoCategorizeUeMods(snapshot.game.id)
       const nextSnap = await refreshSnapshot(snapshot.game.id)
       const stillUncat = nextSnap.characters.find((c) => c.folder === '_uncategorized')
@@ -747,6 +796,7 @@ export default function App() {
     const srcChar = selected.folder
     setBusy(true)
     try {
+      markLocalMutation(true)
       const res = await window.moddeck.moveMod(srcGameId, srcChar, mod.folderName, dstGameId, dstCharacter)
       if (!res.ok) {
         notify(res.error || t('common.operationFailed'), 'err')
@@ -967,6 +1017,7 @@ export default function App() {
   async function setModsEnabled(folders: string[], enable: boolean) {
     if (!selected || !snapshot) return
     try {
+      markLocalMutation(true)
       const result = await window.moddeck.setModsEnabled(
         snapshot.game.id,
         selected.folder,
@@ -1046,25 +1097,39 @@ export default function App() {
     }
   }
 
+  const auditSignature = useMemo(() => {
+    if (!snapshot?.modsPathExists) return ''
+    const perChar = snapshot.characters
+      .map((c) => `${c.folder}:${c.modCount}:${c.enabledCount}`)
+      .join('|')
+    return `${snapshot.game.id}#${snapshot.totalMods}#${snapshot.enabledMods}#${perChar}`
+  }, [snapshot])
+
   useEffect(() => {
     if (!snapshot?.modsPathExists) {
       setAuditReport(null)
       return
     }
     const targetGameId = snapshot.game.id
-    let cancelled = false
-    window.moddeck
-      .auditGameConflicts(targetGameId)
-      .then((report) => {
-        if (!cancelled) setAuditReport(report)
-      })
-      .catch(() => {
-        if (!cancelled) setAuditReport(null)
-      })
+    const seq = ++auditSeqRef.current
+    const timer = setTimeout(() => {
+      window.moddeck
+        .auditGameConflicts(targetGameId)
+        .then((report) => {
+          if (auditSeqRef.current === seq) {
+            setAuditReport(report)
+          }
+        })
+        .catch(() => {
+          if (auditSeqRef.current === seq) {
+            setAuditReport(null)
+          }
+        })
+    }, 350)
     return () => {
-      cancelled = true
+      clearTimeout(timer)
     }
-  }, [snapshot])
+  }, [auditSignature, auditRev, snapshot?.game.id, snapshot?.modsPathExists])
 
   function openConflictAudit(
     characterFolder?: string,

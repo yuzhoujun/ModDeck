@@ -49,6 +49,7 @@
     "exportFilteredTip": "当前已启用筛选条件，仅导出/复制当前筛选结果",
     "exportAllTip": "未筛选，将导出/复制全部审计结果",
     "crossCharGuardedGroup": "跨角色条件热键复用提示 ({count})",
+    "crossCharUeGroup": "跨角色热键复用提示 ({count})",
     "hiddenCategoryConflicts": "当前筛选外有 {count} 个分类存在冲突",
     "cardConflictHigh": "检测到高危冲突（点击「冲突审计」查看详情）",
     "cardConflictWarning": "检测到警告冲突（点击「冲突审计」查看详情）",
@@ -64,6 +65,8 @@
     "badgeCrossWarnTip": "跨分类渲染警告：{count} 项（{sample}）· 点击查看审计详情",
     "badgeCrossRegWarnTip": "跨分类寄存器/渲染警告：{count} 项（{sample}）· 点击查看审计详情",
     "badgeHotkeyTip": "快捷键冲突：{keys}（共 {count} 项）· 点击筛选热键冲突",
+    "badgeHotkeyIntraTip": "分类内热键冲突：{keys}（共 {count} 项）· 点击筛选热键冲突",
+    "badgeHotkeyCrossTip": "跨分类热键冲突源：{keys}（共 {count} 项）· 点击筛选热键冲突",
     "cardSummaryIntra": "分类内渲染冲突 {count} 项",
     "cardSummaryCross": "跨分类冲突 {count} 项",
     "cardSummaryHotkey": "热键冲突 {count} 项"

@@ -35,6 +35,8 @@ export function OverlayApp() {
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const dirtyWhenHiddenRef = useRef(false)
+  const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [rosterPresets, setRosterPresets] = useState<RosterPreset[]>([])
   const [showPresetDrawer, setShowPresetDrawer] = useState(false)
   const [activePresetId, setActivePresetId] = useState<string | null>(null)
@@ -155,10 +157,69 @@ export function OverlayApp() {
   useEffect(() => {
     if (loading) return
     let active = true
+
+    const runSync = async () => {
+      try {
+        const data = await window.moddeck.bootstrap()
+        if (!active || !data.snapshot) return
+        setBoot(data)
+        if (typeof data.pendingPresetCount === 'number') {
+          setPendingCount(data.pendingPresetCount)
+        }
+        setSnapshot(data.snapshot)
+        setFilter(data.settings.ui.characterFilter)
+        setPinned(data.settings.ui.overlayPinned)
+        setRecent(data.settings.recentMods)
+
+        const chars = data.snapshot.characters
+        const nextFilter = data.settings.ui.characterFilter
+        const candidates = chars.filter((character) => {
+          if (nextFilter === 'withMods') return character.modCount > 0
+          if (nextFilter === 'empty') return character.modCount === 0
+          return true
+        })
+        let targetFolder = selected
+        if (!targetFolder || !chars.some((character) => character.folder === targetFolder)) {
+          const first = candidates.find((character) => character.modCount > 0) ?? candidates[0]
+          targetFolder = first?.folder ?? ''
+          setSelected(targetFolder)
+        }
+        if (targetFolder) {
+          const nextMods = await window.moddeck.getMods(data.snapshot.game.id, targetFolder)
+          if (active) setMods(nextMods)
+        } else {
+          setMods([])
+        }
+
+        // 关键：实时同步全角色池方案列表
+        try {
+          const latestPresets = await window.moddeck.getRosterPresets(data.snapshot.game.id)
+          if (active) setRosterPresets(latestPresets)
+        } catch {
+          // ignore
+        }
+      } catch {
+        // ignore background sync errors
+      }
+    }
+
+    const scheduleSync = () => {
+      if (syncTimerRef.current) clearTimeout(syncTimerRef.current)
+      syncTimerRef.current = setTimeout(() => {
+        syncTimerRef.current = null
+        if (active) void runSync()
+      }, 150)
+    }
+
     const unsubscribe = window.moddeck.onStateChanged((evt) => {
       if (typeof evt?.pendingPresetCount === 'number') {
         setPendingCount(evt.pendingPresetCount)
-      } else {
+      }
+      if (document.hidden) {
+        dirtyWhenHiddenRef.current = true
+        return
+      }
+      if (typeof evt?.pendingPresetCount !== 'number') {
         window.moddeck.getPendingPresetCount(snapshot?.game.id).then((count) => {
           if (active) setPendingCount(count)
         }).catch(() => undefined)
@@ -166,53 +227,29 @@ export function OverlayApp() {
       window.moddeck.getOverlayHotkey().then((k) => {
         if (k && active) setOverlayHotkey(k)
       }).catch(() => undefined)
-      void (async () => {
-        try {
-          const data = await window.moddeck.bootstrap()
-          if (!active || !data.snapshot) return
-          setBoot(data)
-          if (typeof data.pendingPresetCount === 'number') {
-            setPendingCount(data.pendingPresetCount)
-          }
-          setSnapshot(data.snapshot)
-          setFilter(data.settings.ui.characterFilter)
-          setPinned(data.settings.ui.overlayPinned)
-          setRecent(data.settings.recentMods)
-
-          const chars = data.snapshot.characters
-          const nextFilter = data.settings.ui.characterFilter
-          const candidates = chars.filter((character) => {
-            if (nextFilter === 'withMods') return character.modCount > 0
-            if (nextFilter === 'empty') return character.modCount === 0
-            return true
-          })
-          let targetFolder = selected
-          if (!targetFolder || !chars.some((character) => character.folder === targetFolder)) {
-            const first = candidates.find((character) => character.modCount > 0) ?? candidates[0]
-            targetFolder = first?.folder ?? ''
-            setSelected(targetFolder)
-          }
-          if (targetFolder) {
-            const nextMods = await window.moddeck.getMods(data.snapshot.game.id, targetFolder)
-            if (active) setMods(nextMods)
-          } else {
-            setMods([])
-          }
-
-          // 关键：实时同步全角色池方案列表
-          try {
-            const latestPresets = await window.moddeck.getRosterPresets(data.snapshot.game.id)
-            if (active) setRosterPresets(latestPresets)
-          } catch {
-            // ignore
-          }
-        } catch {
-          // ignore background sync errors
-        }
-      })()
+      scheduleSync()
     })
+
+    const onVisibilityOrFocus = () => {
+      if (!document.hidden && dirtyWhenHiddenRef.current) {
+        dirtyWhenHiddenRef.current = false
+        window.moddeck.getOverlayHotkey().then((k) => {
+          if (k && active) setOverlayHotkey(k)
+        }).catch(() => undefined)
+        scheduleSync()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibilityOrFocus)
+    window.addEventListener('focus', onVisibilityOrFocus)
+
     return () => {
       active = false
+      if (syncTimerRef.current) {
+        clearTimeout(syncTimerRef.current)
+        syncTimerRef.current = null
+      }
+      document.removeEventListener('visibilitychange', onVisibilityOrFocus)
+      window.removeEventListener('focus', onVisibilityOrFocus)
       unsubscribe()
     }
   }, [loading, selected])

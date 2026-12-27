@@ -49,6 +49,7 @@
     "exportFilteredTip": "Filters active: exports/copies only currently visible items",
     "exportAllTip": "No filters active: exports/copies all audit items",
     "crossCharGuardedGroup": "Guarded cross-character hotkey notices ({count})",
+    "crossCharUeGroup": "Cross-character hotkey notices ({count})",
     "hiddenCategoryConflicts": "{count} category/categories outside filter have conflicts",
     "cardConflictHigh": "High-severity conflict detected (check Conflict Audit)",
     "cardConflictWarning": "Warning-level conflict detected (check Conflict Audit)",
@@ -64,6 +65,8 @@
     "badgeCrossWarnTip": "Cross-category render warning: {count} ({sample}) · Click to inspect",
     "badgeCrossRegWarnTip": "Cross-category register/render warning: {count} ({sample}) · Click to inspect",
     "badgeHotkeyTip": "Hotkey collision: {keys} ({count}) · Click to filter hotkeys",
+    "badgeHotkeyIntraTip": "Intra-category hotkey collision: {keys} ({count}) · Click to filter",
+    "badgeHotkeyCrossTip": "Cross-category hotkey conflict source: {keys} ({count}) · Click to filter",
     "cardSummaryIntra": "{count} intra-category render conflict(s)",
     "cardSummaryCross": "{count} cross-category conflict(s)",
     "cardSummaryHotkey": "{count} hotkey collision(s)"

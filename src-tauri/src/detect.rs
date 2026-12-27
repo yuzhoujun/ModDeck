@@ -9,7 +9,25 @@ use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+static SHADER_CACHE_STATS: OnceLock<Mutex<HashMap<PathBuf, (Instant, bool, usize, u64)>>> =
+    OnceLock::new();
+const SHADER_CACHE_STATS_TTL: Duration = Duration::from_secs(30);
+
+pub fn invalidate_shader_cache_stats(root: Option<&Path>) {
+    if let Some(lock) = SHADER_CACHE_STATS.get() {
+        if let Ok(mut map) = lock.lock() {
+            match root {
+                Some(r) => {
+                    map.remove(&r.join("ShaderCache"));
+                }
+                None => map.clear(),
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct RegistryAppEntry {
@@ -1379,28 +1397,71 @@ fn inspect_shader_extras(
     }
 
     let cache_dir = root.join("ShaderCache");
-    let cache_exists = cache_dir.is_dir();
-    let mut cache_files = 0usize;
-    let mut cache_bytes = 0u64;
-    if cache_exists {
-        let mut stack = vec![cache_dir];
-        while let Some(dir) = stack.pop() {
-            let Ok(entries) = fs::read_dir(&dir) else {
-                continue;
-            };
-            for entry in entries.flatten() {
-                let path = entry.path();
-                if path.is_dir() {
-                    stack.push(path);
-                } else if path.is_file() {
-                    cache_files += 1;
-                    if let Ok(meta) = fs::metadata(&path) {
-                        cache_bytes = cache_bytes.saturating_add(meta.len());
+    let cache_map = SHADER_CACHE_STATS.get_or_init(|| Mutex::new(HashMap::new()));
+    let (cache_exists, cache_files, cache_bytes) = if let Some(&(at, exists, files, bytes)) = cache_map
+        .lock()
+        .ok()
+        .and_then(|m| m.get(&cache_dir).copied())
+        .as_ref()
+    {
+        if at.elapsed() < SHADER_CACHE_STATS_TTL {
+            (exists, files, bytes)
+        } else {
+            let exists = cache_dir.is_dir();
+            let mut files = 0usize;
+            let mut bytes = 0u64;
+            if exists {
+                let mut stack = vec![cache_dir.clone()];
+                while let Some(dir) = stack.pop() {
+                    let Ok(entries) = fs::read_dir(&dir) else {
+                        continue;
+                    };
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        if path.is_dir() {
+                            stack.push(path);
+                        } else if path.is_file() {
+                            files += 1;
+                            if let Ok(meta) = fs::metadata(&path) {
+                                bytes = bytes.saturating_add(meta.len());
+                            }
+                        }
+                    }
+                }
+            }
+            if let Ok(mut m) = cache_map.lock() {
+                m.insert(cache_dir.clone(), (Instant::now(), exists, files, bytes));
+            }
+            (exists, files, bytes)
+        }
+    } else {
+        let exists = cache_dir.is_dir();
+        let mut files = 0usize;
+        let mut bytes = 0u64;
+        if exists {
+            let mut stack = vec![cache_dir.clone()];
+            while let Some(dir) = stack.pop() {
+                let Ok(entries) = fs::read_dir(&dir) else {
+                    continue;
+                };
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        stack.push(path);
+                    } else if path.is_file() {
+                        files += 1;
+                        if let Ok(meta) = fs::metadata(&path) {
+                            bytes = bytes.saturating_add(meta.len());
+                        }
                     }
                 }
             }
         }
-    }
+        if let Ok(mut m) = cache_map.lock() {
+            m.insert(cache_dir.clone(), (Instant::now(), exists, files, bytes));
+        }
+        (exists, files, bytes)
+    };
 
     let fixes_dir = root.join("ShaderFixes");
     let fixes_exists = fixes_dir.is_dir();
@@ -1953,6 +2014,8 @@ pub fn clear_shader_cache_for_game(
             deleted_files += 1;
         }
     }
+
+    invalidate_shader_cache_stats(Some(&root));
 
     ClearShaderCacheResult {
         ok: true,

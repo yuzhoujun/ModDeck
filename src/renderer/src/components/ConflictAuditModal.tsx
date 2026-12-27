@@ -475,7 +475,9 @@ export function ConflictAuditModal({
               {crossCharInfoHotkeys.length > 0 ? (
                 <details className="audit-collapsible-group">
                   <summary className="audit-collapsible-summary">
-                    {t('audit.crossCharGuardedGroup', { count: crossCharInfoHotkeys.length })}
+                    {isUePak
+                      ? t('audit.crossCharUeGroup', { count: crossCharInfoHotkeys.length })
+                      : t('audit.crossCharGuardedGroup', { count: crossCharInfoHotkeys.length })}
                   </summary>
                   <div className="audit-collapsible-items">
                     {crossCharInfoHotkeys.map((item) => renderAuditCard(item))}

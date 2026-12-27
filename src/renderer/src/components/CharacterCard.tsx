@@ -75,10 +75,15 @@ export function CharacterCard({
     : undefined
 
   const hotkeyTip = conflict?.hotkeyScope
-    ? t('audit.badgeHotkeyTip', {
-        keys: (conflict.hotkeyKeys.slice(0, 3).join(', ') || '-'),
-        count: hotkeyTotal
-      })
+    ? t(
+        conflict.hotkeyScope === 'intra'
+          ? 'audit.badgeHotkeyIntraTip'
+          : 'audit.badgeHotkeyCrossTip',
+        {
+          keys: conflict.hotkeyKeys.slice(0, 3).join(', ') || '-',
+          count: hotkeyTotal
+        }
+      )
     : undefined
 
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
