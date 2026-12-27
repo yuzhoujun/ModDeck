@@ -6,6 +6,30 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [4.0.0-beta.1] - 2026-12-27
+
+### Added
+
+- **Multi-Engine Architecture (`schemaVersion: 4`)**: Added `ModEngine` (`xxmi` / `ue-pak`) abstraction with independent per-engine `engineProfiles` (seamless v3 migration) and expanded the built-in catalog to **8 games** (`EFMI`, dual-engine `WWMI`, `ZZMI`, `SRMI`, `GIMI`, `HIMI`, `Silver Palace`, and pure UE Pak `Neverness to Everness`) plus dual-engine custom games.
+- **UE4/UE5 Pak & Aurora Interoperability (`ue_pak.rs`)**: `.pak` ↔ `.pak.disabled` toggling (leaving `.ucas`/`.utoc` intact), flat (`_uncategorized` with one-click **Auto-Categorize**) and grouped (`AU GRP - <Character>/`) folder compatibility, one-click **Unify folder language**, `mod.json` metadata & `.txt`/`.md` doc preview, and three-tier launch with atomic `selected_game` sync before `Aurora --quick-start`.
+- **Smart Multi-Game Import Workbench**: Payload signature detection (`xxmi`, `ue-pak`, `asi` blocked with guidance, `unknown`), per-item target game/character dropdowns in mixed batches, wrapper stripping (`MOD\` / `AuroraMods\`) preserving upper-level metadata/docs, and IoStore trio completeness checks.
+- **Offline Zero-Injection UE5 Blueprint Hotkey Extractor & SPF `mod.ini` Parser**: Pure-Rust offline parser for unencrypted `.utoc`/`.ucas` Zen Package `FNameMap` tables paired with authoritative SPF `mod.ini` parsing, wired into both `ModDetailsPanel` and the restored UE Pak `overlay-detail` side window.
+- **Aurora Quick Overlay Hotkeys**: Added `F9` toggle visibility and `F10` reload controls for Aurora games and synced `onlyShowConfiguredGames` filtering into `OverlayApp`.
+- **UE5 `.utoc` Asset Collision & Plugin Overlap Audit**: Layer 1 structural checks (duplicate `.pak`, non-zero `pakchunk`, missing IoStore trio, `.pak.llc` leftovers, multi-pak coexistence, `Binaries\Win64` proxy conflicts) + Layer 2 unencrypted `.pak` & enabled `.utoc` `.uasset`/`.umap` path overlaps (ignoring `.pak.disabled`) + exact `SPF.asi`/`spf.ini` vs Aurora addon overlap detection + generic functional-bucket overlap heuristic + UE hotkey collision audit (utility-category collisions promoted to `warning` with blue keyboard badge).
+- **Character Avatar Pack Import (`import_cover_pack`)**: One-click `.zip` cover pack import under **Settings -> Storage & Backups** matching local character folders via built-in/cached bilingual aliases and `AU GRP - ` stripping (never modifying game files).
+- **Custom Context Menu & Same-Engine Move**: Disabled WebView2 default context menu and added single-mod custom menu + same-engine cross-category / cross-game move (`move_mod`).
+- **Zero-Intrusion 2× Screenshot Pipeline**: Added `scripts/screenshots/` (IPC mock sandbox + headless built-in Edge @2× Retina) generating bilingual WebP screenshots (`npm run docs:screenshots`) without touching production code or bundle size.
+- **Settings Redesign**: Reorganized Settings into 6 vertical sections with split loader / collapsible preset / custom game cards, compact `onlyShowConfiguredGames` toggle, and dual-engine `3DMigoto / XXMI` + `UE Paks / Aurora` environment cards.
+
+### Changed
+
+- **Unified Conflict Visual Language Across Both Engines**: Standardized UE conflict `scope` values to `"intra"` / `"cross"` / `"env"`, added UE category-view expandable conflict banners & semantic row tags, synced the **Conflict Audit** button onto XXMI category banners, distinguished yellow/blue keyboard badge tooltips, refined collapsible hotkey group labels for UE, and refined updater reinstall button labels (`Latest` / `Stable` / `Pre-release`).
+- **Full-Stack Performance Optimization (`alpha.5`)**: Converted heavy disk-I/O Tauri commands (`bootstrap`, `scan_game`, `get_mods`, `get_mod_details_cmd`, `toggle_mod_cmd`, `scan_character_hash_conflicts`, `audit_game_conflicts`, `clear_shader_cache`) to `async fn` + `spawn_blocking`, eliminated self-triggered double refresh storms on mod toggle, added 350ms debounced signature-gated conflict audits with stale-response discarding, added a 30s TTL cache for `ShaderCache` stats, reused single-pass `UtocIndex` parsing in `ue_pak.rs`, and deferred hidden `OverlayApp` refreshes until visible.
+
+### Removed
+
+- Removed legacy Electron v2 residual cleanup banner, card, IPC, and obsolete `docs/ModDeck.*.png` screenshots (replaced by `docs/screenshots/*.webp`).
+
 ## [3.2.0] - 2026-12-03
 
 ### Added

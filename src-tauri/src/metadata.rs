@@ -1,9 +1,13 @@
-use crate::models::{CharacterMeta, MetadataStore};
+use crate::models::{
+    CharacterMeta, ImportCoverPackResult, MetadataStore, Settings, VIRTUAL_UNCATEGORIZED_FOLDER,
+};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
+use serde::Deserialize;
 use sha1::{Digest, Sha1};
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -313,6 +317,426 @@ pub fn clear_character_cover_files(
     }
 }
 
+#[derive(Debug, Clone, Deserialize)]
+struct CoverPackManifestEntry {
+    #[serde(default)]
+    zh: Option<String>,
+    #[serde(default)]
+    en: Option<String>,
+    #[serde(default)]
+    folder: Option<String>,
+    #[serde(default)]
+    aliases: Vec<String>,
+    file: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct CoverPackManifest {
+    #[serde(default)]
+    games: HashMap<String, Vec<CoverPackManifestEntry>>,
+}
+
+fn is_safe_zip_rel_path(raw: &str) -> Option<String> {
+    let clean = raw.trim().replace('\\', "/");
+    if clean.is_empty() || clean.starts_with('/') || clean.contains(':') {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for seg in clean.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." {
+            return None;
+        }
+        parts.push(seg);
+    }
+    Some(parts.join("/"))
+}
+
+fn is_allowed_pack_image_ext(path: &str) -> Option<&'static str> {
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".png") {
+        Some(".png")
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        Some(".jpg")
+    } else if lower.ends_with(".webp") {
+        Some(".webp")
+    } else {
+        None
+    }
+}
+
+fn is_game_mods_configured(settings: &Settings, game_id: &str) -> bool {
+    settings
+        .games
+        .get(game_id)
+        .map(|gs| {
+            let trimmed = gs.mods_path.trim();
+            !trimmed.is_empty() && Path::new(trimmed).is_dir()
+        })
+        .unwrap_or(false)
+}
+
+fn build_game_folder_lookup(
+    base_dir: &Path,
+    settings: &Settings,
+    metadata: &MetadataStore,
+    game_id: &str,
+) -> (HashMap<String, String>, HashMap<String, PathBuf>) {
+    let mut key_to_folder: HashMap<String, String> = HashMap::new();
+    let mut folder_paths: HashMap<String, PathBuf> = HashMap::new();
+    if !is_game_mods_configured(settings, game_id) {
+        return (key_to_folder, folder_paths);
+    }
+    let roster_cache = crate::roster::load_roster_cache(base_dir);
+    let builtin = crate::roster::builtin_roster();
+
+    let mut register_key = |raw: &str, folder: &str| {
+        let norm = crate::roster::normalize_match_text(raw);
+        if !norm.is_empty() {
+            key_to_folder.entry(norm).or_insert_with(|| folder.to_string());
+        }
+    };
+
+    let mut folders: Vec<String> = Vec::new();
+    if let Some(gs) = settings.games.get(game_id) {
+        let mp = Path::new(gs.mods_path.trim());
+        let char_base = crate::library::resolve_character_base(mp);
+        if let Ok(entries) = fs::read_dir(&char_base) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if !p.is_dir() {
+                    continue;
+                }
+                let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+                    continue;
+                };
+                if name == VIRTUAL_UNCATEGORIZED_FOLDER
+                    || crate::library::is_ignored_sandbox_dir(&name, &settings.ui.ignored_mod_dirs)
+                    || crate::library::is_legacy_container(&name)
+                {
+                    continue;
+                }
+                folder_paths.insert(name.clone(), p);
+                folders.push(name);
+            }
+        }
+    }
+    folders.sort();
+
+    let mut roster_entries: Vec<crate::models::RosterEntry> = Vec::new();
+    if let Some(list) = builtin.games.get(game_id) {
+        roster_entries.extend(list.iter().cloned());
+    }
+    if let Some(cache) = roster_cache.as_ref() {
+        if let Some(list) = cache.games.get(game_id) {
+            roster_entries.extend(list.iter().cloned());
+        }
+    }
+
+    for folder in &folders {
+        register_key(folder, folder);
+        let stripped = crate::ue_pak::strip_aurora_group_prefix(folder);
+        register_key(stripped, folder);
+        if let Some(meta) = get_character_meta(metadata, game_id, folder) {
+            if let Some(d) = meta.display_name.as_deref() {
+                register_key(d, folder);
+            }
+            if let Some(e) = meta.canonical_en_name.as_deref() {
+                register_key(e, folder);
+            }
+            if let Some(aliases) = meta.aliases.as_ref() {
+                for a in aliases {
+                    register_key(a, folder);
+                }
+            }
+        }
+        let norm_folder = crate::roster::normalize_match_text(folder);
+        for re in &roster_entries {
+            let mut all_names = vec![re.zh.as_str(), re.en.as_str(), re.pinyin.as_str()];
+            for a in &re.aliases {
+                all_names.push(a.as_str());
+            }
+            let matches_this = all_names
+                .iter()
+                .any(|n| !n.trim().is_empty() && crate::roster::normalize_match_text(n) == norm_folder);
+            if matches_this {
+                for n in all_names {
+                    register_key(n, folder);
+                }
+            }
+        }
+    }
+
+    (key_to_folder, folder_paths)
+}
+
+fn folder_already_has_cover(
+    base_dir: &Path,
+    metadata: &MetadataStore,
+    game_id: &str,
+    folder: &str,
+    folder_dir: Option<&Path>,
+) -> bool {
+    if let Some(dir) = folder_dir {
+        for name in std::iter::once(CHARACTER_COVER_FILE).chain(LEGACY_CHARACTER_COVERS) {
+            if dir.join(name).is_file() {
+                return true;
+            }
+        }
+    }
+    if let Some(meta) = get_character_meta(metadata, game_id, folder) {
+        if let Some(cf) = meta.cover_file.as_deref() {
+            if cover_path(base_dir, game_id, cf).is_file() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn write_cover_bytes_cached(
+    base_dir: &Path,
+    game_id: &str,
+    folder: &str,
+    ext: &str,
+    bytes: &[u8],
+) -> Result<String, String> {
+    let hash_id = cover_hash_id(folder);
+    let game_cover_dir = base_dir.join("covers").join(game_id);
+    fs::create_dir_all(&game_cover_dir)
+        .map_err(|e| format!("Failed to create covers directory: {e}"))?;
+    for old_ext in COVER_EXTENSIONS {
+        let candidate = game_cover_dir.join(format!("{hash_id}{old_ext}"));
+        if candidate.is_file() {
+            let _ = fs::remove_file(&candidate);
+        }
+    }
+    let file_name = format!("{hash_id}{ext}");
+    let dest = game_cover_dir.join(&file_name);
+    let tmp = game_cover_dir.join(format!("{file_name}.tmp-{}", std::process::id()));
+    fs::write(&tmp, bytes).map_err(|e| format!("Failed to write cover temp file: {e}"))?;
+    if dest.exists() {
+        let _ = fs::remove_file(&dest);
+    }
+    fs::rename(&tmp, &dest).map_err(|e| format!("Failed to finalize cover image: {e}"))?;
+    Ok(format!("{game_id}/{file_name}"))
+}
+
+/// Imports a character cover pack `.zip` (with `manifest.json` or flat/per-game folders)
+/// into `<base_dir>/covers/{game_id}/{sha1_16}{ext}` matching existing local character folders
+/// via built-in and cached roster aliases without modifying game files.
+pub fn import_cover_pack_zip(
+    base_dir: &Path,
+    zip_path: &Path,
+    settings: &Settings,
+    metadata: &mut MetadataStore,
+    target_game_id: Option<&str>,
+    overwrite_existing: bool,
+) -> ImportCoverPackResult {
+    const MAX_IMAGE_BYTES: u64 = 15 * 1024 * 1024;
+    let empty_err = |msg: String| ImportCoverPackResult {
+        ok: false,
+        matched_count: 0,
+        skipped_count: 0,
+        unmatched_count: 0,
+        games_affected: Vec::new(),
+        skipped_unconfigured_games: Vec::new(),
+        error: Some(msg),
+    };
+
+    let Ok(file) = fs::File::open(zip_path) else {
+        return empty_err("Cover pack archive does not exist".to_string());
+    };
+    let Ok(mut archive) = zip::ZipArchive::new(file) else {
+        return empty_err("Invalid ZIP archive".to_string());
+    };
+
+    let mut entry_names: HashMap<String, usize> = HashMap::new();
+    let mut manifest_idx: Option<usize> = None;
+    for i in 0..archive.len() {
+        let Ok(entry) = archive.by_index(i) else {
+            continue;
+        };
+        if entry.is_dir() {
+            continue;
+        }
+        let Some(safe_rel) = is_safe_zip_rel_path(entry.name()) else {
+            continue;
+        };
+        if safe_rel.eq_ignore_ascii_case("manifest.json") {
+            manifest_idx = Some(i);
+        }
+        entry_names.insert(safe_rel.to_ascii_lowercase(), i);
+    }
+
+    let known_games: HashSet<String> = crate::games::get_all_games(settings)
+        .into_iter()
+        .map(|g| g.id)
+        .collect();
+
+    let mut tasks: Vec<(String, Vec<String>, usize, &'static str)> = Vec::new();
+    let mut unmatched_count = 0usize;
+
+    if let Some(midx) = manifest_idx {
+        let mut buf = Vec::new();
+        if let Ok(mut entry) = archive.by_index(midx) {
+            if entry.size() <= 4 * 1024 * 1024 && entry.read_to_end(&mut buf).is_ok() {
+                if let Ok(manifest) = serde_json::from_slice::<CoverPackManifest>(&buf) {
+                    for (raw_gid, items) in manifest.games {
+                        let gid = if raw_gid == "*" || raw_gid.eq_ignore_ascii_case("default") {
+                            match target_game_id {
+                                Some(t) => t.to_string(),
+                                None => continue,
+                            }
+                        } else {
+                            raw_gid.trim().to_string()
+                        };
+                        for item in items {
+                            let Some(safe_file) = is_safe_zip_rel_path(&item.file) else {
+                                unmatched_count += 1;
+                                continue;
+                            };
+                            let Some(ext) = is_allowed_pack_image_ext(&safe_file) else {
+                                unmatched_count += 1;
+                                continue;
+                            };
+                            let Some(&zidx) = entry_names.get(&safe_file.to_ascii_lowercase()) else {
+                                unmatched_count += 1;
+                                continue;
+                            };
+                            let mut names = Vec::new();
+                            if let Some(f) = item.folder {
+                                names.push(f);
+                            }
+                            if let Some(z) = item.zh {
+                                names.push(z);
+                            }
+                            if let Some(e) = item.en {
+                                names.push(e);
+                            }
+                            names.extend(item.aliases);
+                            if names.is_empty() {
+                                unmatched_count += 1;
+                                continue;
+                            }
+                            tasks.push((gid.clone(), names, zidx, ext));
+                        }
+                    }
+                }
+            }
+        }
+    } else {
+        let mut sorted_entries: Vec<(String, usize)> = entry_names.into_iter().collect();
+        sorted_entries.sort_by(|a, b| a.0.cmp(&b.0));
+        for (rel_lower, zidx) in sorted_entries {
+            let Some(ext) = is_allowed_pack_image_ext(&rel_lower) else {
+                continue;
+            };
+            let parts: Vec<&str> = rel_lower.split('/').collect();
+            let (gid, file_part) = if parts.len() >= 2 && known_games.contains(parts[0]) {
+                (parts[0].to_string(), parts[parts.len() - 1])
+            } else if let Some(t) = target_game_id {
+                (t.to_string(), parts[parts.len() - 1])
+            } else {
+                unmatched_count += 1;
+                continue;
+            };
+            let stem = Path::new(file_part)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_string();
+            if stem.is_empty() {
+                unmatched_count += 1;
+                continue;
+            }
+            tasks.push((gid, vec![stem], zidx, ext));
+        }
+    }
+
+    let mut lookup_cache: HashMap<String, (HashMap<String, String>, HashMap<String, PathBuf>)> =
+        HashMap::new();
+    let mut matched_count = 0usize;
+    let mut skipped_count = 0usize;
+    let mut affected_set: HashSet<String> = HashSet::new();
+    let mut skipped_unconfigured_set: HashSet<String> = HashSet::new();
+
+    for (gid, names, zidx, ext) in tasks {
+        if !is_game_mods_configured(settings, &gid) {
+            skipped_unconfigured_set.insert(gid);
+            skipped_count += 1;
+            continue;
+        }
+        let (key_to_folder, folder_paths) = lookup_cache
+            .entry(gid.clone())
+            .or_insert_with(|| build_game_folder_lookup(base_dir, settings, metadata, &gid));
+        let matched_folder = names.iter().find_map(|n| {
+            let norm = crate::roster::normalize_match_text(n);
+            key_to_folder.get(&norm).cloned()
+        });
+        let Some(folder) = matched_folder else {
+            unmatched_count += 1;
+            continue;
+        };
+        let folder_dir = folder_paths.get(&folder).map(PathBuf::as_path);
+        if !overwrite_existing
+            && folder_already_has_cover(base_dir, metadata, &gid, &folder, folder_dir)
+        {
+            skipped_count += 1;
+            continue;
+        }
+        let mut bytes = Vec::new();
+        {
+            let Ok(entry) = archive.by_index(zidx) else {
+                unmatched_count += 1;
+                continue;
+            };
+            if entry.size() == 0 || entry.size() > MAX_IMAGE_BYTES {
+                unmatched_count += 1;
+                continue;
+            }
+            let mut limited = entry.take(MAX_IMAGE_BYTES + 1);
+            if limited.read_to_end(&mut bytes).is_err() || bytes.len() as u64 > MAX_IMAGE_BYTES {
+                unmatched_count += 1;
+                continue;
+            }
+        }
+        match write_cover_bytes_cached(base_dir, &gid, &folder, ext, &bytes) {
+            Ok(rel_key) => {
+                let mut meta = get_character_meta(metadata, &gid, &folder)
+                    .cloned()
+                    .unwrap_or_default();
+                meta.cover_file = Some(rel_key);
+                set_character_meta(metadata, &gid, &folder, meta);
+                matched_count += 1;
+                affected_set.insert(gid);
+            }
+            Err(_) => {
+                unmatched_count += 1;
+            }
+        }
+    }
+
+    if matched_count > 0 {
+        if let Err(err) = save_metadata(base_dir, metadata) {
+            return empty_err(err);
+        }
+    }
+
+    let mut games_affected: Vec<String> = affected_set.into_iter().collect();
+    games_affected.sort();
+    let mut skipped_unconfigured_games: Vec<String> = skipped_unconfigured_set.into_iter().collect();
+    skipped_unconfigured_games.sort();
+    ImportCoverPackResult {
+        ok: true,
+        matched_count,
+        skipped_count,
+        unmatched_count,
+        games_affected,
+        skipped_unconfigured_games,
+        error: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -410,5 +834,99 @@ mod tests {
             Some("multi")
         );
         assert!(get_character_meta(&store, "endfield", "Invalid").is_none());
+    }
+
+    #[test]
+    fn imports_cover_pack_manifest_with_aliases_and_au_grp_prefix() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!(
+            "moddeck-cover-pack-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let base_dir = root.join("app");
+        let sp_mods = root.join("sp_mods");
+        let ef_mods = root.join("ef_mods");
+        fs::create_dir_all(sp_mods.join("AU GRP - 阿芙")).unwrap();
+        fs::create_dir_all(ef_mods.join("埃特拉")).unwrap();
+
+        let mut settings = crate::settings::default_settings();
+        settings.games.insert(
+            "silver-palace".to_string(),
+            crate::models::GameSettings {
+                mods_path: sp_mods.to_string_lossy().to_string(),
+                engine: Some(crate::models::ENGINE_UE_PAK.to_string()),
+                ..Default::default()
+            },
+        );
+        settings.games.insert(
+            "endfield".to_string(),
+            crate::models::GameSettings {
+                mods_path: ef_mods.to_string_lossy().to_string(),
+                ..Default::default()
+            },
+        );
+
+        let zip_path = root.join("pack.zip");
+        {
+            let file = fs::File::create(&zip_path).unwrap();
+            let mut z = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("manifest.json", opts).unwrap();
+            z.write_all(
+                r#"{
+                    "schemaVersion": 1,
+                    "games": {
+                        "silver-palace": [
+                            { "zh": "阿芙", "en": "Alf", "file": "silver-palace/alf.png" },
+                            { "zh": "evil", "file": "../evil.png" }
+                        ],
+                        "endfield": [
+                            { "en": "Estella", "aliases": ["埃特拉"], "file": "endfield/estella.webp" },
+                            { "zh": "不存在角色", "file": "endfield/missing.png" }
+                        ],
+                        "genshin-impact": [
+                            { "zh": "神里绫华", "en": "Ayaka", "file": "genshin-impact/ayaka.png" }
+                        ]
+                    }
+                }"#.as_bytes(),
+            )
+            .unwrap();
+            z.start_file("silver-palace/alf.png", opts).unwrap();
+            z.write_all(b"PNGDATA_V1").unwrap();
+            z.start_file("endfield/estella.webp", opts).unwrap();
+            z.write_all(b"WEBPDATA_V1").unwrap();
+            z.start_file("genshin-impact/ayaka.png", opts).unwrap();
+            z.write_all(b"AYAKA_V1").unwrap();
+            z.start_file("../evil.png", opts).unwrap();
+            z.write_all(b"EVIL").unwrap();
+            z.finish().unwrap();
+        }
+
+        let mut meta = MetadataStore::default();
+        let res1 = import_cover_pack_zip(&base_dir, &zip_path, &settings, &mut meta, None, false);
+        assert!(res1.ok);
+        assert_eq!(res1.matched_count, 2);
+        assert_eq!(res1.skipped_count, 1);
+        assert_eq!(res1.unmatched_count, 2);
+        assert_eq!(res1.skipped_unconfigured_games, vec!["genshin-impact"]);
+        assert!(!base_dir.join("covers").join("genshin-impact").exists());
+        let alf_cf = get_character_meta(&meta, "silver-palace", "AU GRP - 阿芙")
+            .and_then(|m| m.cover_file.clone())
+            .expect("alf cover set");
+        assert!(cover_path(&base_dir, "silver-palace", &alf_cf).is_file());
+        assert!(!root.join("evil.png").exists());
+
+        // Re-import with overwrite_existing = false -> both matched skipped + 1 unconfigured skipped
+        let res2 = import_cover_pack_zip(&base_dir, &zip_path, &settings, &mut meta, None, false);
+        assert_eq!(res2.matched_count, 0);
+        assert_eq!(res2.skipped_count, 3);
+
+        // Re-import with overwrite_existing = true -> both configured updated, 1 unconfigured still skipped
+        let res3 = import_cover_pack_zip(&base_dir, &zip_path, &settings, &mut meta, None, true);
+        assert_eq!(res3.matched_count, 2);
+        assert_eq!(res3.skipped_count, 1);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

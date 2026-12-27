@@ -116,6 +116,8 @@ export function SettingsView({
   const [bundleInspect, setBundleInspect] = useState<ConfigBundleInspection | null>(null)
   const [preserveExistingPaths, setPreserveExistingPaths] = useState(true)
   const [bundleBusy, setBundleBusy] = useState(false)
+  const [coverPackBusy, setCoverPackBusy] = useState(false)
+  const [coverPackOverwrite, setCoverPackOverwrite] = useState(true)
   const [restoringBackupId, setRestoringBackupId] = useState<string | null>(null)
   const [pruningBackups, setPruningBackups] = useState(false)
   const [installMode, setInstallMode] = useState<InstallModeInfo | null>(null)
@@ -640,6 +642,39 @@ export function SettingsView({
       onNotify(errorMessage(error), 'err')
     } finally {
       setBundleBusy(false)
+    }
+  }
+
+  async function handleImportCoverPack() {
+    setCoverPackBusy(true)
+    try {
+      const res = await window.moddeck.importCoverPack(undefined, coverPackOverwrite)
+      if (!res.ok) {
+        if (res.error) onNotify(res.error, 'err')
+        return
+      }
+      const skippedGames = res.skippedUnconfiguredGames ?? []
+      const baseMsg = t('settings.storage.coverPackSuccess', {
+        matched: res.matchedCount,
+        skipped: res.skippedCount,
+        unmatched: res.unmatchedCount
+      })
+      const skippedNames = skippedGames
+        .map((gid) => {
+          const g = games.find((item) => item.id === gid)
+          return g ? getLocaleGameShortName(g, effectiveLocale) : gid
+        })
+        .join(effectiveLocale === 'zh-CN' ? '、' : ', ')
+      const fullMsg =
+        skippedGames.length > 0
+          ? `${baseMsg}${t('settings.storage.coverPackSkippedUnconfigured', { games: skippedNames })}`
+          : baseMsg
+      onNotify(fullMsg, res.matchedCount > 0 ? 'ok' : 'info')
+      await refreshStorageOverview()
+    } catch (error) {
+      onNotify(errorMessage(error), 'err')
+    } finally {
+      setCoverPackBusy(false)
     }
   }
 
@@ -2361,6 +2396,46 @@ export function SettingsView({
                 <Icon name="upload" size={14} />
                 {t('settings.storage.bundleImportBtn')}
               </button>
+            </div>
+          </section>
+
+          <section className="settings-card">
+            <div className="settings-card-head">
+              <div
+                className="settings-card-icon"
+                style={{
+                  background: 'rgba(167, 139, 250, 0.12)',
+                  color: '#a78bfa',
+                  borderColor: 'rgba(167, 139, 250, 0.25)'
+                }}
+              >
+                <Icon name="image" size={18} />
+              </div>
+              <div>
+                <h3>{t('settings.storage.coverPackTitle')}</h3>
+              </div>
+            </div>
+            <div className="muted small" style={{ marginBottom: '12px' }}>
+              {t('settings.storage.coverPackDesc')}
+            </div>
+            <div className="row" style={{ flexWrap: 'wrap', gap: '14px', alignItems: 'center' }}>
+              <button
+                type="button"
+                className="btn ghost small-btn"
+                disabled={coverPackBusy}
+                onClick={() => void handleImportCoverPack()}
+              >
+                <Icon name="upload" size={14} />
+                {coverPackBusy ? t('common.importing') : t('settings.storage.coverPackImportBtn')}
+              </button>
+              <label className="check-row" style={{ padding: 0 }}>
+                <input
+                  type="checkbox"
+                  checked={coverPackOverwrite}
+                  onChange={(e) => setCoverPackOverwrite(e.target.checked)}
+                />
+                <span className="small">{t('settings.storage.coverPackOverwrite')}</span>
+              </label>
             </div>
           </section>
 

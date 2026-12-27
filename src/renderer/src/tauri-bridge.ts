@@ -13,6 +13,7 @@ import type {
   GameConflictAuditReport,
   GameSnapshot,
   ImportConfigBundleResult,
+  ImportCoverPackResult,
   ImportParseResult,
   ImportPresetsResult,
   ImportResult,
@@ -435,6 +436,11 @@ export function ensureTauriBridge(): void {
     inspectConfigBundle: () => invoke<ConfigBundleInspection>('inspect_config_bundle'),
     importConfigBundle: (filePath, options) =>
       invoke<ImportConfigBundleResult>('import_config_bundle', { filePath, options }),
+    importCoverPack: (gameId, overwriteExisting = true) =>
+      invoke<ImportCoverPackResult>('import_cover_pack', {
+        gameId: gameId ?? null,
+        overwriteExisting
+      }),
     reloadF10: () => invoke('reload_f10'),
     sendAuroraToggleF9: () => invoke<SimpleResult>('send_aurora_toggle_f9'),
     setReloadHotkey: (hotkey) => invoke('set_reload_hotkey', { hotkey }),

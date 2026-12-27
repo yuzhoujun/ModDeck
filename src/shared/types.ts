@@ -893,6 +893,16 @@ export interface ImportConfigBundleResult {
   }
 }
 
+export interface ImportCoverPackResult {
+  ok: boolean
+  matchedCount: number
+  skippedCount: number
+  unmatchedCount: number
+  gamesAffected: string[]
+  skippedUnconfiguredGames?: string[]
+  error?: string
+}
+
 /**
  * 判断是否为非独立角色的功能/工具/UI/世界等系统级分类目录
  */

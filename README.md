@@ -9,132 +9,121 @@
 
 [简体中文文档 (README.zh-CN.md)](README.zh-CN.md) | [v2 -> v3 Migration Guide](docs/MIGRATION_V2_TO_V3.md)
 
-An open-source, Local-First Windows mod manager and in-game floating overlay built with Tauri 2 and Rust for 3DMigoto / XXMI games.
+An open-source, Local-First Windows **multi-engine** mod manager and in-game floating overlay built with Tauri 2 and Rust for **3DMigoto / XXMI** and **UE4/UE5 Pak (Aurora)** games.
 
-ModDeck manages game `Mods` directories directly on disk: toggling (`DISABLED_`), batch archive imports, single-mod variant presets, whole-roster outfit schemes, one-frame `[Present]` bridge injection, reload flow control, static INI diagnostics, conflict auditing, and a topmost quick overlay. Direct3D hooking and shader rendering remain solely within 3DMigoto / XXMI—ModDeck **never injects DLLs, hooks game memory, or modifies game executables**.
+ModDeck manages game `Mods` / `AuroraMods` directories directly on disk: `DISABLED_` / `.pak.disabled` toggling, smart multi-engine archive imports, single-mod variant presets (XXMI), dual-pool roster schemes, offline UE5 IoStore `.utoc`/`.ucas` Blueprint hotkey extraction & SPF `mod.ini` parsing, cross-engine conflict auditing, and a topmost quick overlay. Direct3D hooking and game loading remain solely within **XXMI** or **Aurora**—ModDeck **never bundles third-party loaders, never injects DLLs, never hooks game memory, and never modifies game executables**.
 
 ---
 
 ## 1. Download & Quick Start
 
 > [!IMPORTANT]
-> **Prerequisites & Scope**:
-> ModDeck manages mods and presets; **it does not bundle or teach initial setup of XXMI or game-specific model importers**. Please obtain XXMI from [SpectrumQT/XXMI-Launcher](https://github.com/SpectrumQT/XXMI-Launcher) first. Basic familiarity with 3DMigoto/XXMI directory layouts is expected.
+> **Prerequisites & Zero-Bundling Scope**:
+> ModDeck manages mods and presets; **it does not bundle or redistribute XXMI, Aurora, or Everlight binaries**. Please install your required loader separately first:
+> - **3DMigoto / XXMI games**: [SpectrumQT/XXMI-Launcher](https://github.com/SpectrumQT/XXMI-Launcher)
+> - **UE4/UE5 Pak games (Silver Palace / Neverness to Everness)**: [Daturaxoxo/Aurora](https://github.com/Daturaxoxo/Aurora/)
 
-1. Download either the **Windows Installer** (`ModDeck-<version>-win-x64-setup.exe`) or the **Portable ZIP** (`ModDeck-<version>-win-x64.zip`) from [GitHub Releases](https://github.com/yuzhoujun/ModDeck/releases/latest).
-2. Run the installer (supports clean uninstall with optional user-data removal and automatic in-place upgrade over registry-tracked install paths), or extract the full ZIP into a writable folder (avoid launching inside the archive preview or system-protected read-only folders).
-3. Launch `ModDeck` (`ModDeck.exe`):
-   - Requires Microsoft Edge WebView2 Runtime (pre-installed on Windows 11 and updated Windows 10; the NSIS installer downloads WebView2 automatically if absent, and the portable binary prompts with Microsoft's official page on startup).
-   - Upgrading from v2.x portable builds automatically preserves `%APPDATA%\ModDeck\` and offers one-click cleanup for obsolete Electron v2 caches under **Settings -> Storage & Backups**.
-4. Open **Settings -> Paths** to configure each game's `Mods` or XXMI root folder and optional launcher/game executables (supports auto-detection and manual selection):
+1. Download the **Windows Installer** (`ModDeck-<version>-win-x64-setup.exe`) or the **Portable ZIP** (`ModDeck-<version>-win-x64.zip`) from [GitHub Releases](https://github.com/yuzhoujun/ModDeck/releases/latest).
+2. Run the installer or extract the full ZIP into a writable folder (requires Microsoft Edge WebView2 Runtime, pre-installed on Windows 11 and updated Windows 10).
+3. Launch `ModDeck.exe` and open **Settings -> Games & Paths** to run **One-Click Auto-Detect** (reads both `XXMI Launcher Config.json`, `%APPDATA%\Aurora\UserData\config.json`, and Windows Registry entries), or pick directories manually.
+4. Open **Settings -> Engines & Environment** to verify **3DMigoto / XXMI** (`d3dx.ini` rules, `ShaderCache`, `reload_config`) and **UE Paks / Aurora** (`Everlight` readiness, `csn_rem` / `uid_rem` addon toggles, `Binaries\Win64` conflicts) side-by-side:
 
-   ![Game and Directory Paths](docs/ModDeck.Paths.en.png)
-
-5. Optional **Remote Character Dictionary**: in **Settings -> Import**, configure character dictionary JSON URLs or mirrors to update bilingual official names, aliases, and Pinyin mappings:
-
-   ![Remote Character Dictionary Settings](docs/ModDeck.ModCharacterDictionarySet.en.png)
-
-Upgrading from ModDeck v2 (Electron)? See [docs/MIGRATION_V2_TO_V3.md](docs/MIGRATION_V2_TO_V3.md) — your existing `%APPDATA%\ModDeck\` settings, presets, covers, and schemes carry over automatically.
+   ![Engines & Environment Checks](docs/screenshots/settings-env.en.webp)
 
 ---
 
 ## 2. Core Features
 
-### 1. Mod Library & Category Management
+### 1. Multi-Engine Mod Library & Aurora Interoperability
 
-- **Disk as Source of Truth**: Scans categories and mods directly from your `Mods` directory (`DISABLED_` prefix toggling with file-lock fallback onto internal `.ini` files while a game is running), while isolating external sandboxes (`EFMI-MCP`, `_*`, `.*`, and custom `ignoredModDirs`) from ModDeck scans and audits.
-- **Filtering, Discrete Modes & Search**: Filter by All, Characters Only, Utility / UI / Other, With Mods, Without Mods, or **With Conflicts**; persist **Single / Multi** selection modes independently per category in `characters.json` (synced with Quick Overlay); and search across localized names, aliases, Pinyin, and folder names.
-- **Three-Channel Orthogonal Conflict Indicators & Unified Dark Tooltips**: Card borders highlight intra-category render/FX conflicts, top-right status dots flag cross-category render/register warnings (high-risk alerts pulse; warnings stay static), and keyboard badges isolate hotkey collisions to unguarded categories—each clickable to jump directly into the filtered audit view, backed by a root `<GlobalTooltip />` portal across all windows.
-- **Drag-and-Drop Ordering & Cover Editor**: Customize category/mod ordering locally and crop 1:1 `.preview.png` category covers via pan/zoom preview.
-- **Native Folder Watcher**: Monitors the active `Mods` tree and `d3dx_user.ini` for external additions, deletions, recycle-bin restores, and in-game F10 writes.
+- **Disk-Level Truth Across Two Engines**:
+  - **XXMI / 3DMigoto**: `DISABLED_` prefix toggling with file-lock fallback onto internal `.ini` files.
+  - **UE4/UE5 Paks / Aurora**: `.pak` ↔ `.pak.disabled` suffix toggling (leaving `.ucas`/`.utoc` intact so ModDeck and Aurora stay 100% in sync), full support for both flat `AuroraMods/<Mod>/` (shown under virtual `_uncategorized` with one-click **Auto-Categorize**) and grouped `AU GRP - <Character>/` folders, plus one-click **Unify folder language**.
+- **Dual-Engine Switching (`Mode 1`)**: Games supporting both engines (e.g. **Wuthering Waves** and custom games) expose a compact engine dropdown with isolated per-engine `engineProfiles`.
+- **Three-Channel Orthogonal Conflict Indicators**: Card borders highlight intra-category conflicts (high/warning), top-right status dots flag cross-category collisions, and yellow/blue keyboard badges distinguish intra-category hotkey collisions from cross-category conflict sources—all clickable to open the filtered Conflict Audit view.
+- **Character Avatar Pack (`.zip`) Import**: Import cropped community/local avatar packs under **Settings -> Storage & Backups** using built-in bilingual aliases (automatically recognizing `AU GRP - ` prefixes without touching game files).
+- **Custom Context Menu & Same-Engine Move**: Native WebView2 context menu replaced with a clean single-mod menu supporting quick move across categories or same-engine games.
 
-![Mod Library](docs/ModDeck.ModLibrary.en.png)
+| XXMI / 3DMigoto Library (EFMI) | UE Pak / Aurora Library (Silver Palace) |
+| :---: | :---: |
+| ![XXMI Mod Library](docs/screenshots/library-xxmi.en.webp) | ![UE Pak Mod Library](docs/screenshots/library-ue.en.webp) |
 
-### 2. Batch Archive Import & Upgrade Target Selection
+### 2. Smart Multi-Game Import Workbench
 
-- **Full-Page Drag & Drop / Multi-Folder Picker**: Supports `.zip`, `.7z`, `.rar`, and unpacked folders dragged directly onto the window (as well as multi-folder selection in **Import Folder**), including streaming decompression, multi-charset header auto-repair (UTF-8 / CP437 / GB18030 / Big5 / Shift-JIS / EUC-KR), and interactive password prompts for encrypted archives.
-- **Same-Name Detection, Duplicate Guard & Explicit Upgrade Targets**: Matches incoming candidates against existing character folders (normalizing `DISABLED_` prefixes), flags in-batch duplicate destinations, preserves disabled state when overwriting `DISABLED_*` mods (with automatic overwrite backups), and lets you rename folders inline or hand-pick an overwrite target safely.
-- **Offline & Remote Character Matching**: Auto-assigns candidates using built-in + remote-synced character dictionaries across 5 built-in games plus custom games.
+- **Payload Classification**: Detects `xxmi`, `ue-pak`, `asi` (blocked with safe placement guidance), and `unknown` payloads across `.zip`, `.7z`, `.rar`, and dragged folders, with multi-charset header repair and encrypted archive password prompts.
+- **Per-Item Target Assignment & Nested Wrapper Stripping**: Assign target game and character per package inside a mixed batch; strips `MOD\` / `AuroraMods\` wrapper layers while preserving top-level `mod.json`, `mod.ini`, preview images, and README docs.
+- **Safety Checks**: Flags missing IoStore `.ucas`/`.utoc` companions, duplicate in-batch destinations, and `DISABLED_*` overwrite preservation with automatic overwrite backups.
 
-### 3. Single-Mod Variant Presets Engine
+### 3. Mod Details, Variant Presets & Offline UE5 Hotkeys
+
+- **XXMI Variant Presets Engine**: Captures discrete `persist` variables from `d3dx_user.ini` with factory `Default` baseline synthesis, `[Present]` one-frame bridge injection, async `F10 & Save`, and `.moddeck-ignore` filtering.
+- **Offline Zero-Injection UE5 Blueprint Hotkey Extractor & SPF `mod.ini` Support**: Reads unencrypted UE5 IoStore `.utoc`/`.ucas` Zen Package `FNameMap` tables offline (no injection!) to extract exact `EKeys` bindings from Blueprints containing input APIs; prioritizes declarative SPF `mod.ini` bindings when present, displays `mod.json` metadata, and previews bundled `.txt`/`.md` docs.
+- **Category Conflict Banner & Row Tags**: Both XXMI and UE Pak category views display expandable inline conflict banners with a direct **Conflict Audit** jump button and prioritized row tags (`Hash Overlap`, `Asset Overlap`, `Duplicate Pak`, `Chunk Conflict`, `Legacy .llc`, `Hotkey Conflict`, `Plugin Overlap`, `Multi-Pak`).
+
+![UE Pak Character View & Mod Details](docs/screenshots/details-ue.en.webp)
+
+### 4. Deep Conflict Audit (XXMI + UE5 IoStore + Plugins)
+
+- **XXMI Audit**: Hash overlaps, duplicate/mutually-exclusive FX plugins (`RabbitFX`, `CrossIBClassifier.ini`, `KatFXMatcap`), `[ShaderRegex]`, `[ShaderOverride]`, `IniParams` (`x100..x255`) global register contention, `[Present]` guards, small-index `handling = skip` advisories, oversized `.dds` (`> 32 MiB`) checks, and tiered `[Key*]` collisions.
+- **UE Pak / Aurora Audit**: Layer 1 (duplicate `.pak`, non-zero `pakchunk`, missing IoStore trio, `.pak.llc` leftovers, multi-pak coexistence, `Binaries\Win64` conflicts) + Layer 2 (unencrypted `.pak` & enabled UE5 `.utoc` `.uasset`/`.umap` asset path overlaps, ignoring `.pak.disabled`) + **Exact `SPF.asi` / `spf.ini` vs Aurora Addon Overlap** + **Generic Functional-Bucket Heuristic** (anti-dithering, Hide UID, ReShade, OptiScaler) + **UE Hotkey Collision Audit** (utility-category collisions promoted to `warning` with blue keyboard badge).
+- **Filter-Aware Export**: Standardized `intra` / `cross` / `env` scopes across both engines, direct `.ini` quick-open, `ShaderCache` cleanup (30s TTL cached stats), filter-aware `.txt` export, and path-sanitized Markdown diagnostic summary copy.
+
+![Global Conflict Audit Modal](docs/screenshots/conflict-audit.en.webp)
+
+### 5. Dual-Pool Roster Schemes & Three-Tier Launch
+
+- **Character + Utility Pools**: Per-game `presets/<gameId>/roster-presets.json` keeps global UI/utility mods isolated from character skins, with per-category Single/Multi persistence and `.moddeck-scheme.json` sharing.
+- **Three-Tier Launch**: Launch Game directly, Quick Start Loader (`XXMI --nogui --xxmi <CODE>` or `Aurora --quick-start` after atomically syncing `selected_game` in Aurora `config.json`), or Open Loader GUI.
+
+### 6. In-Game Quick Overlay & Sidecar Window
+
+- **Global Summon (`Alt+\`) & Tray Support**: Dismiss with `Escape`, auto-sync `onlyShowConfiguredGames` filter, and lazy-refresh while hidden to eliminate background I/O overhead.
+- **Engine-Aware Controls**: XXMI games show `F10` reload and live variant presets; Aurora games provide `F9` toggle visibility + `F10` reload, plus offline-extracted Blueprint / SPF hotkeys (click to send via Win32 `SendInput`), metadata, and in-overlay doc preview in the adjacent `overlay-detail` window.
+
+![In-Game Quick Overlay & Sidecar](docs/screenshots/overlay.en.webp)
+
+### 7. Async Performance & Offline-First Updater
+
+- **Non-Blocking Async Architecture (`v4.0.0-alpha.5`)**: Heavy disk commands (`bootstrap`, `scan_game`, `get_mods`, `get_mod_details_cmd`, `toggle_mod_cmd`, `audit_game_conflicts`, `clear_shader_cache`) run asynchronously on `spawn_blocking` threads, paired with debounced signature-gated conflict audits, self-mutation event suppression, single-pass `.utoc` parsing, and 30s `ShaderCache` caching.
+- **Offline-First Updater**: Disabled by default. Supports GitHub Releases / Atom / CDN mirrors, opt-in **Receive pre-release updates**, and target-aware **Reinstall Latest / Stable / Pre-release** actions.
+
+---
+
+## 3. UE Runtime Blueprint Variant Presets — Technical Boundary
 
 > [!NOTE]
-> **Engine Scope**:
-> ModDeck's Variant Presets Engine targets **discrete cosmetic toggle variables declared with `persist`** (e.g., colorways, hairstyles, clothing pieces). Non-persisted control variables or continuous floating-point calculations computed dynamically inside complex `[CommandList]` blocks may not capture reliably in `d3dx_user.ini` snapshots; INI Static Diagnostics highlights non-persisted control variables directly in Mod Details.
-
-- **Factory Baseline (`Default`)**: Parses author `.ini` initial persistent values to maintain a built-in `Default` snapshot.
-- **Live In-Game Capture & F10 Sync**: Displays live `d3dx_user.ini` write status (`gameRunning`, mtime, auto-save interval) and offers async `F10 & Save` synchronization with stale-detection feedback (`pending-queue`, `f10-timeout`, `unsynced-game-running`).
-- **Variable Ignore Rules**: Exclude transient state variables globally (exact match, wildcard, or regex) or per-mod via `.moddeck-ignore`.
-
-![Mod Details & Variant Presets](docs/ModDeck.ModDetials.en.png)
-
-### 4. Dual-Pool Roster Schemes Workspace
-
-- **Character + Utility Separation**: Splits per-game configurations (`presets/<gameId>/roster-presets.json`) into **Character Presets** and **Utility / UI / World** pools so global UI mods do not interfere with character skins.
-- **Per-Card Single / Multi Mode & Fingerprinting**: Choose mutually exclusive or multi-mod combinations per category, batch enable or reset per pool, detect unsaved live modifications, and block duplicate saves.
-
-![Roster Scheme Workspace](docs/ModDeck.ModsPersetPool.en.png)
-
-### 5. In-Game Quick Overlay, Hotkey Sidecar & Native Input
-
-- **Global Summon & Tray Mode**: Summon `ModDeck Quick` with `Alt+\` (customizable; validated against `reloadHotkey`), close to system tray when `closeBehavior` is `minimize`, and dismiss overlays with `Escape`.
-- **Adjacent `overlay-detail` Sidecar**: Click any mod card in Quick Overlay to inspect presets and INI hotkeys (`hotkey` + `back`), with `type = hold`, modifier-only combos (`CTRL ALT`), and mouse buttons (`VK_LBUTTON`) labeled cleanly to prevent accidental single-tap triggers.
-- **Hardware Scan-Code Injection**: Built directly into the Rust backend (`SendInput` with extended keys, OEM punctuation, `VK_*`, hex virtual keys, and `no_modifiers` release handling) without spawning external key-helper executables.
-- **Game & Loader Launch**: Launches `XXMI Launcher.exe --nogui --xxmi <CODE>`, custom loaders, or official game launchers (including quoted `launchArgs` and Win32 `ShellExecuteW` UAC elevation fallback).
-
-![In-Game Quick Overlay](docs/ModDeck.Quick.en.png)
-
-### 6. Preset / Scheme Sharing, Environment Rules & Config Migration
-
-- **Import/Export Sharing**: Share single-mod presets (`.moddeck-preset.json`) or full roster schemes (`.moddeck-scheme.json`) with automated local matching and missing variant reconstruction (`ImportSchemeModal`).
-- **Deep Conflict Audit, Direct `.ini` Opening & Pre-Launch Guard**: Audits per-character Hash overlaps, duplicate/mutually-exclusive FX plugins (`RabbitFX`, `CrossIBClassifier.ini`, `KatFXMatcap`), `[ShaderRegex]`, `[ShaderOverride]` risk levels, tiered `[Key*]` collisions, consolidated cross-mod `IniParams` (`x100..x255`) & `[Present]` guards, small-index `handling = skip` & EFMI advisories, and oversized `.dds` (`> 32 MiB`) textures—offering filter-aware `.txt` export, path-sanitized Markdown diagnostic summary copy, direct `.ini` quick-open buttons, `ShaderCache` cleanup, and a pre-launch warning dialog for active render/plugin conflicts.
-- **Per-Game `d3dx.ini` Auto-Detection & Environment Controls**: Automatically detects `reload_config` per game, lets you toggle `exclude_recursive = DISABLED*` and `cache_shaders = 1 / 0`, manage `settings_auto_save_interval` per game (with one-click **Sync all games**), and click the `Root:` pill in **Settings -> Environment** to open the loader root directory.
-- **Storage Manager & Full Bundle Migration (`.moddeck-bundle`)**: Tracks storage usage, restores/prunes mod overwrite backups (including quick shortcuts to the backup folder and individual snapshots), and exports/imports complete backups of settings, custom games, covers, presets, and schemes.
-
-### 7. Localization, Custom Games & Offline-First Updater
-
-- **Built-in Bilingual UI (`zh-CN` / `en-US`)**: Instant language switching (`Auto`, `zh-CN`, `en-US`) backed by 1,044 aligned dictionary keys (`scripts/i18n.mjs`), canonical English character names, and drop-in `.json` packs shipped under `languages/` beside `ModDeck.exe` in both portable and NSIS installer builds (with user overrides in `%APPDATA%\ModDeck\languages\`).
-- **Custom Games & Sidebar Controls**: Add, edit, or hide custom 3DMigoto/XXMI games with per-locale names and optional "Configured Games Only" filtering.
-- **Offline-First Update Check, Pre-Release Toggle & One-Click Reinstall (`Settings -> About`)**: Background checks are **disabled by default**. When triggered manually or opted into at startup, ModDeck checks GitHub Releases / Atom (with sanitized HTML-to-Markdown release notes extraction on fallback) / CDN with optional download mirrors (`Direct`, `ghfast.top`, `gh-proxy.org`, `Custom`), shows a non-blocking bottom-right toast with per-version skip, lets you opt into **Receive pre-release updates** (controlling both update checks and **Reinstall Latest / Stable**), and supports both the interactive NSIS setup wizard and portable self-replacement.
+> **Why ModDeck v4.0.0 Does Not Include UE Runtime Blueprint Variant Presets**:
+> - **No Injection Policy**: Reading and writing live UMG/Blueprint widget states in memory requires injecting a DLL/Hook (e.g., UE4SS / Lua bridge), which violates ModDeck's zero-injection, zero-hook safety commitment.
+> - **Offline Hotkeys vs Runtime State**: Offline hotkey extraction works purely by reading static `.utoc`/`.ucas` Zen `FNameMap` metadata (zero injection). By contrast, interactive UE outfit menus observed in games like *Silver Palace* often persist state via mod-specific Unreal `SaveGame` (`.sav`) slots whose names, paths, and schemas vary per author without a shared standard. Therefore, `v4.0.0` focuses on **offline hotkey extraction + Aurora `F9`/`F10` + whole-roster schemes**.
 
 ---
 
-## 3. Architecture & Reload Mechanics (Summary)
+## 4. Built-In Game Directory (8 Games)
 
-1. **One-Frame Bridge + Safe Deferred Flush**: Applying presets writes active variables into `Mods/_ModDeck_Preset_Bridge/bridge.ini` (`[Present]` self-lock `$md_preset_applied = 1`), triggers `F10`, waits for `postReloadSyncDelay` (configurable in `Settings -> Advanced` or calibrated via the floating Stopwatch Benchmark), persists values to `d3dx_user.ini`, and clears `bridge.ini`.
-2. **Pending Preset Queue**: When auto-reload is off, changes accumulate in memory per `game:character:mod` until you click **Apply Now (N)** or trigger F10.
-3. **Process Monitoring**: Native Win32 process snapshots (`CreateToolhelp32Snapshot`) drive live game status badges without shell `tasklist` overhead.
+| Game | ID | Default Engine | Supported Engines | Loader | Status |
+| --- | --- | --- | --- | --- | --- |
+| **Arknights: Endfield** | `endfield` | `xxmi` | `xxmi` | `EFMI` | Verified in live sessions |
+| **Wuthering Waves** | `wuthering-waves` | `xxmi` | `xxmi`, `ue-pak` | `WWMI` / UE Pak | Dual-engine switching ready |
+| **Zenless Zone Zero** | `zzz` | `xxmi` | `xxmi` | `ZZMI` | Ready (standard XXMI layout) |
+| **Honkai: Star Rail** | `honkai-star-rail` | `xxmi` | `xxmi` | `SRMI` | Ready (standard XXMI layout) |
+| **Genshin Impact** | `genshin-impact` | `xxmi` | `xxmi` | `GIMI` | Added in v4.0.0 |
+| **Honkai Impact 3rd** | `honkai-impact-3` | `xxmi` | `xxmi` | `HIMI` | Added in v4.0.0 |
+| **Silver Palace** | `silver-palace` | `ue-pak` | `ue-pak` | `Aurora` | Verified in live sessions |
+| **Neverness to Everness** | `neverness-to-everness` | `ue-pak` | `ue-pak` | `Aurora` | Ready (pure UE Pak / Aurora) |
 
-For full subsystem details, see [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
-
----
-
-## 4. Game Compatibility & Verification Status
-
-> [!IMPORTANT]
-> **Live Verification Scope**:
-> Extensive live gameplay testing (including variant capture, `[Present]` bridge injection, benchmark calibration, and full launcher integration) has been conducted primarily on **Arknights: Endfield (EFMI)**.
-> Built-in entries for **Wuthering Waves (WWMI)**, **Honkai: Star Rail (SRMI)**, **Zenless Zone Zero (ZZMI)**, and **Neverness to Everness (NEMI)** implement the same 3DMigoto/XXMI directory and `.ini` rules, pending broader community testing in live sessions.
-
-| Game | MI Branch | Status | Notes |
-| --- | --- | --- | --- |
-| **Arknights: Endfield** | **EFMI** | Verified in live sessions | Primary test environment across import, presets, overlay, and launcher flows |
-| **Wuthering Waves** | **WWMI** | Migrated (pending live test) | Standard XXMI/3DMigoto directory and `.ini` handling |
-| **Honkai: Star Rail** | **SRMI** | Migrated (pending live test) | Standard XXMI/3DMigoto directory and `.ini` handling |
-| **Zenless Zone Zero** | **ZZMI** | Migrated (pending live test) | Standard XXMI/3DMigoto directory and `.ini` handling |
-| **Neverness to Everness** | **NEMI** | Migrated (pending live test) | Standard XXMI/3DMigoto directory and `.ini` handling |
+Custom games also support switching between **3DMigoto / XXMI** and **UE Paks**.
 
 ---
 
 ## 5. System Requirements & Compatibility
 
 - **OS**: Windows 10 / Windows 11 64-bit (`x64`).
-- **WebView2**: Microsoft Edge WebView2 Runtime (built into Windows 11 and modern Windows 10; checked at startup).
-- **Local-First & Offline**: All settings, covers, presets, and backups reside in `%APPDATA%\ModDeck\` (falling back to `ModDeck-data\` beside `ModDeck.exe` if AppData is restricted). Zero telemetry or external uploads; optional update checks and remote dictionary syncs are off by default until initiated by the user.
+- **WebView2**: Microsoft Edge WebView2 Runtime (built into Windows 11 and modern Windows 10).
+- **Local-First & Offline**: All settings, covers, presets, and backups reside in `%APPDATA%\ModDeck\` (fallback: `ModDeck-data\` beside `ModDeck.exe`). Zero telemetry.
 
 ---
 
-## 6. Building from Source
+## 6. Building from Source & Automated Screenshots
 
 ```bash
 git clone https://github.com/yuzhoujun/ModDeck.git
@@ -144,11 +133,12 @@ npm install
 npm run typecheck
 npm run i18n:check
 cargo test --manifest-path src-tauri/Cargo.toml
+npm run docs:screenshots      # Zero-intrusion IPC mock + headless Edge 2x WebP captures
 npm run package:portable
 npm run package:installer
 ```
 
-See [docs/BUILD.md](docs/BUILD.md) for prerequisites (Node.js 24, Rust stable + MSVC Build Tools) and release workflow details.
+See [docs/BUILD.md](docs/BUILD.md) for full build prerequisites.
 
 ---
 
@@ -161,8 +151,7 @@ See [docs/BUILD.md](docs/BUILD.md) for prerequisites (Node.js 24, Rust stable + 
 
 ## 8. Security, Disclaimer & Contributing
 
-- **Non-Invasive File Tool**: ModDeck only reads/writes mod folders, `d3dx_user.ini`, `d3dx.ini`, and `bridge.ini` text configurations and dispatches foreground scan-code keystrokes. It never injects DLLs or modifies game binaries.
-- **Third-Party Mods**: Users are responsible for the quality, safety, and compliance of third-party mods and 3DMigoto/XXMI usage under each game's policies.
+- **Non-Invasive File Tool**: ModDeck only reads/writes mod folders, `.ini`/`.json` metadata, and dispatches foreground scan-code keystrokes. It never injects DLLs or modifies game binaries.
 - **Issues-Only Contribution Policy**: Bug reports, feature requests, and character dictionary additions are welcome via [GitHub Issues](https://github.com/yuzhoujun/ModDeck/issues). External code PRs are not accepted; see [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md).
 - **License**: [MIT License](LICENSE) — initiated and maintained by **yuzhoujun**, with technical assistance from DeepSeek and Gemini.
 
@@ -170,5 +159,7 @@ See [docs/BUILD.md](docs/BUILD.md) for prerequisites (Node.js 24, Rust stable + 
 
 ## 9. Related Repositories & Credits
 
-- **Core Prerequisite**: [SpectrumQT/XXMI-Launcher](https://github.com/SpectrumQT/XXMI-Launcher) — Modding platform & 3DMigoto/XXMI loader foundation for GI, HSR, WW, ZZZ, and related games. ModDeck builds local visual mod management and preset orchestration on top of its directory layout and `d3dx.ini` conventions.
-- **Reference & Inspiration**: [BakaMai/EFMI-Conflict-Auditor](https://github.com/BakaMai/EFMI-Conflict-Auditor) — Referenced for ModDeck's `IniParams` global register contention checks, `[Present]` guard analysis, small-index `handling = skip` advisories, and Arknights: Endfield (EFMI) compatibility diagnostics.
+- **XXMI / 3DMigoto Prerequisite**: [SpectrumQT/XXMI-Launcher](https://github.com/SpectrumQT/XXMI-Launcher) — Loader platform foundation for GI, HSR, WW, ZZZ, HI3, and EFMI.
+- **UE4/UE5 Pak Ecosystem Prerequisite**: [Daturaxoxo/Aurora: Lightweight Mod Manager and Mod Platform for Anime Games.](https://github.com/Daturaxoxo/Aurora) — External UE Pak / Everlight loader whose `.pak` ↔ `.pak.disabled` and `AU GRP - ` conventions ModDeck interoperates with directly (not bundled).
+- **Conflict Audit Reference**: [BakaMai/EFMI-Conflict-Auditor](https://github.com/BakaMai/EFMI-Conflict-Auditor) — Referenced for `IniParams` contention, `[Present]` guards, small-index `handling = skip` advisories, and EFMI diagnostics.
+- **Silver Palace Plugin Reference**: [ssice-a/SPF](https://github.com/ssice-a/SPF) — Referenced for declarative `mod.ini` hotkey parsing and `[Runtime]` overlap checks against Aurora addons (not bundled).

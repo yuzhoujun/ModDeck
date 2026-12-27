@@ -1490,3 +1490,17 @@ pub struct UpdateInstallResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportCoverPackResult {
+    pub ok: bool,
+    pub matched_count: usize,
+    pub skipped_count: usize,
+    pub unmatched_count: usize,
+    pub games_affected: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_unconfigured_games: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}

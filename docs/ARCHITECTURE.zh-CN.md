@@ -81,12 +81,14 @@ flowchart TD
 
 ### Rust 模块职责（`src-tauri/src/`）
 
-- `lib.rs` / `main.rs`：应用生命周期、WebView2 运行库注册表预检、`EBWebView-recovery` 权限回退、单实例互斥、系统托盘（`tray-icon`）、三窗口协同调度（`main` / `overlay` / `overlay-detail`）、`moddeck://` 协议、Win32 `FindFirstChangeNotificationW` 目录与 `d3dx_user.ini` 监听，以及代次防抖自动重载/延迟刷盘计时器。
-- `library.rs`：目录扫描、`DISABLED_` 目录与锁降级 `.ini` 启停、预览图检索、详情统计以及带 `[Section]` 上下文的热键提取（`hold` / `modifier-hold` / `mouse` 分类识别）。
-- `imports.rs`：流式解压（`zip` / `sevenz-rust` / `unrar`）、多编码乱码自动纠偏、加密压缩包密码验证会话、目标目录重命名及手选覆盖目标备份（兼容 `DISABLED_<同名>` 备份）。
-- `presets.rs` / `ini_analysis.rs`：实机变量采样、出厂 `Default` 基线合成、`bridge.ini` 注入、`PendingQueueState` 聚合队列、INI `persist` 静态诊断以及全库 Shader/Texture Hash 与 FX 插件冲突审计。
-- `launcher.rs` / `input.rs` / `detect.rs`：`XXMI Launcher.exe --nogui --xxmi` 与官方启动器拉起（含 `ShellExecuteW` UAC 提权回退）、`CreateToolhelp32Snapshot` 进程检测、`SendInput` 扫描码按键模拟，以及注册表与 `XXMI Launcher Config.json` 路径自动探测。
-- `storage.rs`：存储空间占用统计、覆盖备份一键还原/删除/过期清理、系统回收站移除（`trash`）以及 `.moddeck-bundle` 配置包导出导入。
+- `lib.rs` / `main.rs`：应用生命周期、WebView2 运行库注册表预检、`EBWebView-recovery` 权限回退、单实例互斥、系统托盘（`tray-icon`）、三窗口协同调度（`main` / `overlay` / `overlay-detail`）、`moddeck://` 协议、Win32 `FindFirstChangeNotificationW` 监听、代次防抖自动重载计时器，以及重盘 I/O 命令（`bootstrap` / `scan_game` / `get_mods` / `get_mod_details_cmd` / `toggle_mod_cmd` / `audit_game_conflicts` / `import_cover_pack`）的 `async fn` + `spawn_blocking` 异步卸载。
+- `library.rs`：目录扫描、`DISABLED_` 与锁降级 `.ini` 启停、预览图检索、同引擎 Mod 迁移以及带 `[Section]` 上下文的热键提取（`hold` / `modifier-hold` / `mouse`）。
+- `ue_pak.rs`：UE4/UE5 Pak 与 Aurora 互通后端，支持 `.pak` ↔ `.pak.disabled` 启停、平铺（`_uncategorized`）与 `AU GRP - ` 分组目录、`mod.json` 元信息与随包文档预览、纯 Rust 离线 IoStore `.utoc`/`.ucas` Zen `FNameMap` 蓝图热键提取、SPF `mod.ini` 权威解析、单次 `.utoc` 资产冲突审计、SPF/Aurora 与功能桶重叠检测及 UE 热键冲突审计。
+- `metadata.rs`：角色元数据（`characters.json`）、SHA-1 封面哈希映射以及 `.zip` 角色头像包安全导入器（`import_cover_pack_zip`）。
+- `imports.rs`：流式解压（`zip` / `sevenz-rust` / `unrar`）、多引擎载荷分类（`xxmi` / `ue-pak` / `asi` / `unknown`）、套娃剥离、多编码乱码自动纠偏、加密压缩包密码验证、目标重命名与覆盖备份。
+- `presets.rs` / `ini_analysis.rs`：实机变量采样、出厂 `Default` 基线合成、`bridge.ini` 注入、`PendingQueueState` 聚合队列、INI `persist` 静态诊断以及全库 Shader/Texture Hash、FX、IniParams 与热键冲突审计。
+- `launcher.rs` / `input.rs` / `detect.rs`：XXMI（`--nogui --xxmi`）与 Aurora（`--quick-start` 前原子同步 `selected_game`）三档启动、官方启动器 UAC 回退、`CreateToolhelp32Snapshot` 进程检测、`SendInput` 按键模拟、注册表与 XXMI/Aurora 配置自动探测，以及 `ShaderCache` 30s TTL 缓存。
+- `storage.rs`：存储空间占用统计、覆盖备份还原/清理、系统回收站移除（`trash`）以及 `.moddeck-bundle` 配置包导出导入。
 
 ---
 

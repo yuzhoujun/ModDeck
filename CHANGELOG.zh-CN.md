@@ -6,6 +6,30 @@
 
 ## [Unreleased]
 
+## [4.0.0-beta.1] - 2026-12-27
+
+### 新增（Added）
+
+- **多引擎架构（`schemaVersion: 4`）**：引入 `ModEngine`（`xxmi` / `ue-pak`）抽象与分引擎 `engineProfiles`（支持从 v3 无损迁移），内置游戏目录扩展至 **8 款**（`EFMI`、双引擎 `WWMI`、`ZZMI`、`SRMI`、`GIMI`、`HIMI`、`白银之城`、纯 UE Pak `异环`），自定义通用游戏同步支持双引擎切换。
+- **UE4/UE5 Pak 与 Aurora 互通（`ue_pak.rs`）**：仅切换 `.pak` ↔ `.pak.disabled`（不动 `.ucas`/`.utoc`），兼容一级平铺（虚拟 `_uncategorized` 与一键「按角色智能归类」）及 Aurora 分组前缀 `AU GRP - `，支持一键「统一目录语言」、`mod.json` 元信息与随包文档预览，以及三档启动对齐（`Aurora --quick-start` 前自动原子同步 `selected_game`）。
+- **智能多游戏导入工作台**：识别 `xxmi` / `ue-pak` / `asi`（拦截指引）/ `unknown` 载荷，支持同批混合导入逐项独立切换目标游戏与角色、自动剥离 `MOD\` / `AuroraMods\` 套娃层并保留上层说明与元信息，校验 IoStore 三件套完整性。
+- **离线零注入 UE5 蓝图热键提取与 SPF `mod.ini` 解析**：纯 Rust 只读解析未加密 `.utoc`/`.ucas` Zen Package `FNameMap` 提取蓝图按键，并优先解析声明式 SPF `mod.ini`，同步接入 `ModDetailsPanel` 与恢复的 UE Pak `overlay-detail` 副窗口。
+- **Aurora 快捷悬浮窗热键**：为 Aurora 游戏接入 `F9 显隐` 与 `F10 重载`，同步「仅显示已配置游戏」筛选。
+- **UE5 `.utoc` 资产重叠与插件功能重叠审计**：第一层结构检查 + 第二层经典 `.pak` 及已启用 `.utoc` `.uasset`/`.umap` 路径重叠（忽略禁用态 `.pak.disabled`）+ **`SPF.asi`/`spf.ini` 与 Aurora 精确重叠检测** + 通用功能桶重叠启发式检测 + UE 热键冲突审计（功能目录 `utility` 撞键升级为 `warning` + 蓝色键盘）。
+- **角色头像包（`.zip`）导入（`import_cover_pack`）**：在「设置 -> 存储与备份」新增一键导入头像包，按内置/缓存中英别名与 `AU GRP - ` 剥离自动匹配本地角色目录，不修改游戏目录。
+- **自定义右键菜单与同引擎移动**：禁用 WebView2 默认右键菜单，新增单 Mod 自定义右键菜单与同引擎跨分类 / 跨游戏移动（`move_mod`）。
+- **零侵入 2× 自动截图流水线**：新增 `scripts/screenshots/`（IPC 模拟沙箱 + 本机无头 Edge 2× Retina），一条命令 `npm run docs:screenshots` 生成中英双语高清 WebP 截图，不改动业务代码与安装包体积。
+- **设置页重构**：升级为 6 栏左侧垂直导航、拆分为「游戏加载器 / 可折叠预设游戏 / 可折叠其他游戏」独立圆角卡片，并支持双引擎环境卡片并行展示。
+
+### 变更（Changed）
+
+- **双引擎冲突视觉语言统一**：UE 冲突作用域统一为 `"intra"` / `"cross"` / `"env"`，补齐 UE 角色详情页横幅与语义标签，XXMI 角色横幅同步「冲突审计」按钮，区分黄/蓝键盘悬停提示与 UE 折叠区标题，并将更新区重装按钮细分为最新版 / 最新正式版 / 最新预发布版。
+- **全链路性能与流畅度优化（`alpha.5`）**：重盘 I/O Tauri 命令（`bootstrap` / `scan_game` / `get_mods` / `get_mod_details_cmd` / `toggle_mod_cmd` / `scan_character_hash_conflicts` / `audit_game_conflicts` / `clear_shader_cache`）全面异步化至 `spawn_blocking`，消除本地切换双重刷新风暴，增加 350ms 防抖与状态签名门控审计、`ShaderCache` 30s TTL 缓存、单次 `.utoc` 复用解析与隐藏态 `OverlayApp` 懒刷新。
+
+### 移除（Removed）
+
+- 移除历史旧版 Electron v2 残留清理横幅、卡片与 IPC，以及旧版 `docs/ModDeck.*.png` 截图（已由 `docs/screenshots/*.webp` 取代）。
+
 ## [3.2.0] - 2026-12-03
 
 ### 新增（Added）

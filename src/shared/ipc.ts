@@ -8,6 +8,7 @@ import type {
   GameConflictAuditReport,
   ImportConfigBundleOptions,
   ImportConfigBundleResult,
+  ImportCoverPackResult,
   ModVariantPreset,
   ModStaticAnalysis,
   RosterPreset,
@@ -371,6 +372,7 @@ export interface ModDeckApi {
   exportConfigBundle(): Promise<ExportPresetResult>
   inspectConfigBundle(): Promise<ConfigBundleInspection>
   importConfigBundle(filePath: string, options: ImportConfigBundleOptions): Promise<ImportConfigBundleResult>
+  importCoverPack(gameId?: GameId, overwriteExisting?: boolean): Promise<ImportCoverPackResult>
   reloadF10(): Promise<ToggleResult>
   sendAuroraToggleF9(): Promise<SimpleResult>
   setReloadHotkey(hotkey: string): Promise<{ ok: boolean; hotkey?: string; error?: string }>

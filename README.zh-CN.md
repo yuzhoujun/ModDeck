@@ -9,130 +9,121 @@
 
 [English Documentation (README.md)](README.md) | [v2 -> v3 无损迁移指南](docs/MIGRATION_V2_TO_V3.zh-CN.md)
 
-面向 3DMigoto / XXMI 系游戏的开源、本地优先（Local-First）Windows Mod 管理器与游戏内快捷悬浮工作台（基于 Tauri 2 + Rust 原生后端与系统 WebView2）。
+面向 **3DMigoto / XXMI** 与 **UE4/UE5 Pak（Aurora）** 双引擎游戏的开源、本地优先（Local-First）Windows Mod 管理器与游戏内快捷悬浮工作台（基于 Tauri 2 + Rust 原生后端与系统 WebView2）。
 
-ModDeck 专职在磁盘与配置层面管理游戏 `Mods` 目录：`DISABLED_` 启停、多格式压缩包批量导入、单 Mod 变体预设引擎、全角色池搭配方案、`[Present]` 一次性帧桥接、重载流控、INI 静态诊断、冲突审计与游戏内快捷浮窗。底层 Direct3D 拦截与着色器渲染完全由 3DMigoto / XXMI 负责，ModDeck **绝不注入 DLL、不读写游戏内存、不修改游戏本体可执行文件**。
+ModDeck 专职在磁盘与配置层面管理 `Mods` / `AuroraMods` 目录：`DISABLED_` 与 `.pak.disabled` 启停、智能多引擎导入识别、单 Mod 变体预设（XXMI）、全角色池双分池搭配方案、离线零注入 UE5 IoStore `.utoc`/`.ucas` 蓝图热键提取与 SPF `mod.ini` 解析、跨引擎深度冲突审计与游戏内快捷浮窗。底层拦截与加载完全交给外部加载器（**XXMI** 或 **Aurora**）——ModDeck **绝不捆绑第三方加载器二进制、绝不注入 DLL、不读写游戏内存、不修改游戏本体可执行文件**。
 
 ---
 
 ## 1. 下载与快速上手
 
 > [!IMPORTANT]
-> **前置要求说明**：
-> 本软件为 Mod 资源管理与快捷操作台，**不内置 XXMI 或各游戏 MI 的安装包及基础配置教程**。请先前往 [SpectrumQT/XXMI-Launcher](https://github.com/SpectrumQT/XXMI-Launcher) 完成对应游戏 MI 环境搭建。
+> **前置要求与零捆绑边界**：
+> 本软件为纯本地 Mod 资源管理与快捷操作台，**不内置 XXMI、Aurora 或 Everlight 安装包**。请先从官方仓库完成对应加载器环境搭建：
+> - **3DMigoto / XXMI 游戏**：[SpectrumQT/XXMI-Launcher](https://github.com/SpectrumQT/XXMI-Launcher)
+> - **UE4/UE5 Pak 游戏（白银之城 / 异环）**：[Daturaxoxo/Aurora](https://github.com/Daturaxoxo/Aurora/)
 
 1. 前往 [GitHub Releases](https://github.com/yuzhoujun/ModDeck/releases/latest) 下载 **Windows 安装包**（`ModDeck-<version>-win-x64-setup.exe`）或 **免安装便携包**（`ModDeck-<version>-win-x64.zip`）。
-2. 运行安装向导（支持标准卸载并可勾选是否清理用户数据，后续覆盖升级可依据注册表自动定位安装目录），或将便携 ZIP 完整解压到任意可写入文件夹（切勿在压缩包预览内直接双击运行）。
-3. 启动 `ModDeck`（`ModDeck.exe`）：
-   - 依赖 Windows 系统内置的 Microsoft Edge WebView2 运行库（Win11 与常见 Win10 已自带；NSIS 安装包缺失时可自动安装，便携版启动时亦会弹出微软官方引导提示）。
-   - 从 v2.x 免安装版升级时会自动无损沿用 `%APPDATA%\ModDeck\`，并在发现旧版 Electron 缓存/废旧文件时提供一键规范清理入口（位于启动横幅或「设置 -> 存储与备份」）。
-4. 首次进入 **设置 -> 路径** 配置游戏 `Mods` / XXMI 根目录及可选启动器路径（支持自动探测与手动选取）：
+2. 运行安装向导或将便携 ZIP 完整解压到可写文件夹（依赖 Windows 内置 Microsoft Edge WebView2 运行库）。
+3. 启动 `ModDeck.exe`，前往 **设置 -> 游戏与路径** 点击 **一键自动检测**（同步读取 `XXMI Launcher Config.json`、`%APPDATA%\Aurora\UserData\config.json` 与 Windows 注册表）。
+4. 前往 **设置 -> 引擎与环境**，并行查看 **3DMigoto / XXMI**（`d3dx.ini` 规则、`ShaderCache`、`reload_config`）与 **UE Paks / Aurora**（`Everlight` 状态、`csn_rem` / `uid_rem` 附加组件、`Binaries\Win64` 冲突检查）：
 
-   ![游戏与目录路径配置](docs/ModDeck.Paths.cn.png)
-
-5. 可选 **远端角色词库同步**：在 **设置 -> 导入** 配置词库 JSON 地址或镜像源，一键更新各游戏中英文官方译名、别名与拼音：
-
-   ![角色库远端同步设置](docs/ModDeck.ModCharacterDictionarySet.cn.png)
-
-若从 v2（Electron 版）升级，请参阅 [docs/MIGRATION_V2_TO_V3.zh-CN.md](docs/MIGRATION_V2_TO_V3.zh-CN.md)：`%APPDATA%\ModDeck\` 下原有设置、预设、方案与封面可直接无损继承。
+   ![引擎与环境检查](docs/screenshots/settings-env.zh.webp)
 
 ---
 
 ## 2. 核心功能总览
 
-### 1. Mod 库管理与多维分类
+### 1. 多引擎 Mod 库与 Aurora 磁盘级零冲突互通
 
-- **磁盘即真相**：直接扫描 `Mods` 目录物理结构，`DISABLED_` 前缀启停，游戏运行中被锁定目录时自动降级重命名内部主 `.ini` 实现热启停；同时在「环境」卡片单独隔离 `EFMI-MCP`、`_*`、`.*` 及用户自定义忽略目录，避免干扰库统计与审计。
-- **筛选、分类独立单/多选与拼音检索**：支持全部 / 仅角色 / 功能 UI / 有 Mod / 无 Mod / **仅看有冲突** 筛选；在 `characters.json` 中按每个角色/分类独立持久化 **单选 / 多选** 状态（与快捷悬浮窗实时双向同步），并支持拼音与中英文别名检索。
-- **主界面三通道正交冲突提醒与全局暗色悬停接管**：卡片外框提示同分类内渲染/FX 冲突、右上角圆点提示跨分类渲染/寄存器冲突（仅高危呼吸闪烁，警告全部静态）、小键盘微标隔离未门控热键碰撞并支持点击角标直达审计筛选；全局 `<GlobalTooltip />` 接管层统一暗色玻璃气泡，消除原生白底与双重提示。
-- **拖拽排序与封面裁切**：支持分类与 Mod 本地排序与 1:1 `.preview.png` 裁切编辑。
-- **原生文件系统监听**：自动感知外部新增、删除、回收站恢复与 `d3dx_user.ini` 游戏内写盘刷新界面。
+- **双引擎无损启停**：
+  - **XXMI / 3DMigoto**：`DISABLED_` 前缀启停，游戏运行锁定目录时自动降级重命名内部 `.ini`。
+  - **UE4/UE5 Paks / Aurora**：仅切换 `.pak` ↔ `.pak.disabled`（不动 `.ucas` / `.utoc`，两端状态实时一致），同时兼容平铺目录 `AuroraMods/<Mod>/`（归入虚拟分类 `_uncategorized` 并支持一键「按角色智能归类」）与 Aurora 分组前缀 `AU GRP - <角色>/`，提供一键「统一目录语言」。
+- **双形态游戏独立切换（方式 1）**：同时支持两种引擎的游戏（如《鸣潮》与自定义通用游戏）提供紧凑「Mod 引擎」下拉框，底层通过 `engineProfiles` 按引擎独立记忆路径互不覆盖。
+- **三通道正交冲突提醒**：卡片外框提示同分类内高危/警告冲突、右上角圆点提示跨分类碰撞、黄/蓝小键盘角标区分「分类内热键冲突」与「跨分类热键冲突源」，点击角标直达对应筛选后的冲突审计视图。
+- **角色头像包（`.zip`）一键导入**：在 **设置 -> 存储与备份** 中导入包含 `manifest.json`（或按角色命名图片）的 `.zip` 头像包，自动按内置中英别名匹配本地角色目录（兼容 `AU GRP - ` 前缀），不修改任何游戏文件。
+- **自定义右键菜单与同引擎移动**：禁用 WebView2 默认右键菜单，支持单 Mod 跨分类或同引擎跨游戏安全迁移。
 
-![Mod 库主界面](docs/ModDeck.ModLibrary.cn.png)
+| XXMI / 3DMigoto Mod 库（终末地） | UE Pak / Aurora Mod 库（白银之城） |
+| :---: | :---: |
+| ![XXMI Mod 库](docs/screenshots/library-xxmi.zh.webp) | ![UE Pak Mod 库](docs/screenshots/library-ue.zh.webp) |
 
-### 2. 批量智能导入与升级目标手选
+### 2. 智能多游戏导入工作台
 
-- **整页全格式拖拽与多目录选择**：支持 `.zip` / `.7z` / `.rar` 与直接拖入 Mod 文件夹导入（选择器同步支持多选目录），流式异步解压、自动修复乱码编码（UTF-8 / CP437 / GB18030 / Big5 / Shift-JIS / EUC-KR），并支持加密压缩包弹窗输入密码。
-- **同名校验、防同批覆盖与升级目标手选**：统一忽略大小写 `DISABLED_` 前缀识别同名 Mod 并保护已禁用状态（覆盖前自动备份至历史）；自动拦截同批勾选指向同一目标目录的冲突，支持行内重命名或从已有 Mod 列表中手选覆盖升级目标。
-- **离线 + 云端角色匹配**：内置 5 款预设游戏与自定义游戏的角色匹配字典。
+- **载荷自动识别**：识别 `.zip` / `.7z` / `.rar` 与拖入文件夹内的 `xxmi`、`ue-pak`、`asi`（拦截并指引正确放置目录）与 `unknown` 类型，支持多编码乱码自动修复与加密压缩包密码弹窗。
+- **逐项独立目标切换与套娃剥离**：支持同批混合导入不同游戏的多个 Mod；自动剥离 `MOD\` / `AuroraMods\` 套娃层并保留上层 `mod.json`、`mod.ini`、预览图与说明文档。
+- **完整性与防呆校验**：校验 IoStore 三件套缺件、同批目标重名冲突，以及保留 `DISABLED_*` 禁用状态并自动备份旧目录。
 
-### 3. 单 Mod 变体预设引擎
+### 3. Mod 详情、变体预设与离线 UE5 热键
+
+- **XXMI 单 Mod 变体预设引擎**：基于 `d3dx_user.ini` 中的 `persist` 变量捕获快照，内置出厂 `Default` 基线、`[Present]` 一帧桥接注入、异步 `F10 并保存` 与 `.moddeck-ignore` 规则过滤。
+- **离线零注入 UE5 蓝图热键提取与 SPF `mod.ini` 解析**：纯 Rust 只读解析未加密 `.utoc`/`.ucas` Zen Package `FNameMap`（零注入！），精准提取含输入检测 API 的蓝图 `EKeys` 按键；若存在 SPF 声明式 `mod.ini` 则优先作为权威热键来源，同时展示 `mod.json` 元信息与随包 `.txt`/`.md` 文档预览。
+- **角色详情页冲突横幅与语义标签**：XXMI 与 UE Pak 角色页均展示可展开的顶部冲突横幅（带直达「冲突审计」按钮），Mod 行右侧显示精准标签（`Hash 重叠` / `资产重叠` / `同名 Pak` / `Chunk 冲突` / `残留 .llc` / `热键冲突` / `功能重叠` / `多 Pak 共存`）。
+
+![UE Pak 角色详情与 Mod 详情侧栏](docs/screenshots/details-ue.zh.webp)
+
+### 4. 跨引擎深度冲突审计（XXMI + UE5 IoStore + 插件重叠）
+
+- **XXMI 审计**：Hash 重叠、重复/互斥 FX 插件（`RabbitFX` / `CrossIBClassifier.ini` / `KatFXMatcap`）、`[ShaderRegex]`、`[ShaderOverride]`、跨 Mod `IniParams`（`x100..x255`）寄存器竞争与 `[Present]` 门控、小索引 `handling = skip`、超大 `.dds`（> 32 MiB）以及分级 `[Key*]` 热键冲突。
+- **UE Pak / Aurora 审计**：第一层结构审计（同名 `.pak`、非零 `pakchunk` 碰撞、三件套缺件、残留 `.pak.llc`、同角色多 Pak 共存、`Binaries\Win64` 代理文件冲突）+ 第二层资产重叠（未加密经典 `.pak` 与已启用 UE5 `.utoc` 内 `.uasset`/`.umap` 路径重叠，自动忽略禁用态 `.pak.disabled`）+ **`SPF.asi` / `spf.ini` 与 Aurora 附加组件精确重叠比对** + **通用功能桶重叠启发式检测**（反虚化 / 隐藏 UID / ReShade / OptiScaler）+ **UE 热键冲突审计**（功能目录 `utility` 撞键升级为 `warning` 并标蓝色键盘）。
+- **统一作用域与筛选导出**：双引擎统一使用 `intra` / `cross` / `env` 作用域；支持一键直达 `.ini` 源文件、`ShaderCache` 清理（30s TTL 统计缓存）、按筛选导出 TXT 报告及复制脱敏 Markdown 摘要。
+
+![全局冲突审计弹窗](docs/screenshots/conflict-audit.zh.webp)
+
+### 5. 双分池全角色方案与三档启动对齐
+
+- **角色池与功能/UI 池隔离**：按游戏拆分保存 `presets/<gameId>/roster-presets.json`，独立记忆每分类单选/多选模式，支持 `.moddeck-scheme.json` 导出/导入分享。
+- **三档快捷启动**：直接启动游戏、快捷启动加载器（`XXMI --nogui --xxmi <CODE>` 或在自动原子同步 Aurora `config.json` 中 `selected_game` 后执行 `Aurora --quick-start`）、或打开加载器界面。
+
+### 6. 游戏内快捷悬浮窗与副窗口
+
+- **全局呼出（`Alt+\`）与隐藏态懒刷新**：`Esc` 逐层关闭、同步主界面「仅显示已配置游戏」过滤；悬浮窗隐藏时不执行后台扫盘，仅置脏标记并在呼出时合并同步。
+- **双引擎差异化操作**：XXMI 提供 `F10` 重载与变体预设切换；Aurora 游戏接入 `F9 显隐` / `F10 重载`，副窗口展示离线提取的蓝图 / SPF 热键（点击通过 Win32 `SendInput` 发送）、Mod 元信息及随包文档预览。
+
+![游戏内快捷悬浮窗与副窗口](docs/screenshots/overlay.zh.webp)
+
+### 7. 全链路异步流畅度与离线优先升级
+
+- **异步不卡顿（`v4.0.0-alpha.5`）**：`bootstrap`、`scan_game`、`get_mods`、`get_mod_details_cmd`、`toggle_mod_cmd`、`audit_game_conflicts`、`clear_shader_cache` 全面异步化至 `spawn_blocking` 线程池，配合本地变更抑制双重刷新风暴、350ms 防抖与状态签名门控审计、单次 `.utoc` 复用解析与 30s `ShaderCache` 缓存。
+- **离线优先升级（设置 -> 关于）**：默认关闭自动检查；支持 GitHub Releases / Atom / 代理镜像、`接收预发布测试版本` 开关，以及按目标版本区分的 `重装当前最新版 / 重装最新正式版 / 重装最新预发布版`。
+
+---
+
+## 3. UE 运行时蓝图变体预设的技术边界说明
 
 > [!NOTE]
-> **引擎边界说明**：
-> 本引擎主要针对声明了 `persist` 的离散外观开关（如配色、发型、配件切换）。对未声明 `persist` 的控制变量或依赖 `[CommandList]` 复杂浮点动态计算/连续滑条的变量，可能无法完整捕获快照；Mod 详情页中的 **INI 静态诊断** 会标出未声明 `persist` 的控制变量供参考。
-
-- **出厂基线保护**：自动提取作者原生 `.ini` 中 `persist` 变量默认值生成内置「默认」预设。
-- **实机同步与异步 `F10 并保存`**：实时展示 `d3dx_user.ini` 最近写盘时间与游戏运行状态，支持触发 F10 并轮询写盘完成后自动查重落盘（含 `pending-queue`、`f10-timeout`、`unsynced-game-running` 判据）。
-- **变量捕获过滤**：支持在设置页配置精确名称 / 通配符 / 正则忽略规则，以及读取 Mod 目录内 `.moddeck-ignore`。
-
-![Mod 详情与变体预设](docs/ModDeck.ModDetials.cn.png)
-
-### 4. 全角色池双分池搭配方案
-
-- **角色池与功能/UI 池隔离**：按游戏拆分保存独立方案文件（`presets/<gameId>/roster-presets.json`），自动分为「角色预设」与「功能 / UI / 世界其他」双池管理，避免全局 UI Mod 干扰角色皮肤配置。
-- **独立单选/多选与防重校验**：支持按分类独立切换单选（互斥）/ 多选（共存）、分池一键开关、未保存实机改动拦截以及方案指纹去重。
-
-![全角色池方案工作台](docs/ModDeck.ModsPersetPool.cn.png)
-
-### 5. 游戏内快捷悬浮窗、热键侧栏与原生按键
-
-- **全局快捷键与托盘驻留**：默认 `Alt+\` 呼出/隐藏悬浮窗（支持自定义并与 `reloadHotkey` 做冲突校验），关闭行为设为「最小化到托盘」时驻留双语系统托盘，支持 `Esc` 逐层关闭浮窗。
-- **紧邻副窗 `overlay-detail`**：点击浮窗内任意 Mod 自动在主浮窗左/右侧展开预设与热键侧栏；支持 `.ini` 内 `key`/`back` 提取与标点键（`,` / `.` / `/` 等）及 `no_modifiers` 发送，并对 `type = hold`、纯修饰键（如 `CTRL ALT`）和鼠标交互键（`VK_LBUTTON`）显示轻量标签与提示，防止误点报错或卡键。
-- **内置 Rust 原生输入驱动与启动器联动**：通过 Win32 `SendInput` 直接向游戏前台发送按键扫描码（不再依赖外部辅助 EXE）；支持拉起 `XXMI Launcher.exe --nogui --xxmi <CODE>`、自定义 Loader、官方启动器（含带引号参数与 `ShellExecuteW` UAC 提权回退）。
-
-![游戏内快捷操作台](docs/ModDeck.Quick.cn.png)
-
-### 6. 分享导入导出、环境规则、冲突审计与备份迁移
-
-- **单 Mod 预设与全队方案分享**：支持 `.moddeck-preset.json` 与 `.moddeck-scheme.json` 导出/导入及缺失变体重建（`ImportSchemeModal`）。
-- **深度冲突审计、`.ini` 直达与启动前拦截**：覆盖同角色 Hash 重叠、重复/互斥 FX 前置（`RabbitFX` / `CrossIBClassifier.ini` / `KatFXMatcap`）、`[ShaderRegex]`、`[ShaderOverride]` 风险分级、热键分级碰撞溯源、合并降噪的跨 Mod `IniParams`（`x100..x255`）与 `[Present]` 门控审计、小索引 `handling = skip` 与终末地 EFMI 专项提醒以及超大 `.dds`（`> 32 MiB`）提示；支持按当前筛选结果导出 `.txt` 报告、一键复制脱敏 Markdown 诊断摘要、直接点击打开 `.ini` 源文件、清理 `ShaderCache` 以及启动前高危/警告渲染冲突确认拦截。
-- **逐游戏 `d3dx.ini` 识别与环境直连控制**：自动读取各游戏 `reload_config` 重载热键并展示键位不一致提醒；在 **设置 -> 环境** 直接切换 `exclude_recursive = DISABLED*` 与 `cache_shaders = 1 / 0`、就地配置各游戏 `settings_auto_save_interval`（支持多游戏一键「同步全部游戏」）及点击 `Root:` 路径胶囊直达加载器根目录。
-- **存储管理与全量配置迁移（`.moddeck-bundle`）**：统计配置/封面/备份/日志占用，提供备份总目录与单条历史快照目录快捷打开、还原或清理，并支持一键打包或跨机迁移全部配置、封面、预设与方案。
-
-### 7. 双语界面、外挂语言包、自定义游戏与离线优先升级
-
-- **内置简中 / 英文实时热切换**：内建 1,044 条 100% 对齐词条（`Auto` / `zh-CN` / `en-US`），便携版与 NSIS 安装版统一随包附带同级 `languages/` 目录（继续支持 `%APPDATA%\ModDeck\languages\` 外部覆盖热加载）。
-- **自定义游戏与侧栏治理**：支持新增自定义游戏、配置多语言名称与「仅显示已配置 Mods 目录的游戏」过滤。
-- **默认严格离线的版本检测、通道切换与同版本重装（设置 -> 关于）**：启动自动检查**默认关闭**；手动或开启检测时通过抗限流四级链路检测 GitHub Releases / Atom（支持在无 API 限流兜底链路下提取渲染 HTML 转写的双语更新日志）/ 镜像 CDN（内置直连、`ghfast.top`、`gh-proxy.org` 与自定义镜像），支持 **接收预发布测试版本** 严格版本池联动、**重装当前最新版 / 重装最新正式版** 一键操作以及右下角不阻断轻浮窗提醒与「不再提醒此版本」。
+> **为何 v4.0.0 不纳入 UE 运行时蓝图变体预设保存 / 还原？**
+> - **零注入铁律**：实时读写内存中正在运行的蓝图 UMG 面板状态必须向游戏进程注入 DLL / Hook（如 UE4SS / Lua 桥接），会突破 ModDeck 纯本地无侵入的安全边界。
+> - **热键读取 vs 预设保存**：离线热键提取仅需只读解析静态 `.utoc`/`.ucas` Zen `FNameMap` 元数据（零注入）。而实测交互式面板 Mod 时发现，作者多使用各自命名的 Unreal `SaveGame`（`.sav` 槽位）保存开关/材质/形态键状态，目前缺乏跨 Mod 通用标准，因此 `v4.0.0` 聚焦 **离线热键提取 + Aurora `F9`/`F10` + 全角色池方案**。
 
 ---
 
-## 3. 核心架构与重载机理简述
+## 4. 内置游戏目录（8 款）
 
-1. **`[Present]` 一帧桥接与后置写盘**：切换预设时先写入 `Mods/_ModDeck_Preset_Bridge/bridge.ini` 并通过 `$md_preset_applied = 1` 在 Next Present 帧注入显存，待设定的 `postReloadSyncDelay` 结束后写入 `d3dx_user.ini` 并清理桥接文件；可用悬浮「⏱️ 测速」工具校准延迟。
-2. **待生效聚合队列**：关闭自动重载时，连续预设/启停操作会在队列去重聚合，最终按一次「立即生效 (N)」或 F10 同帧集体生效。
-3. **原生进程监控**：通过 Win32 `CreateToolhelp32Snapshot` 识别游戏运行状态，零子进程开销。
+| 游戏 | ID | 默认引擎 | 支持引擎 | 加载器标识 | 验证状态 |
+| --- | --- | --- | --- | --- | --- |
+| **明日方舟：终末地** | `endfield` | `xxmi` | `xxmi` | `EFMI` | 已深度实机验证 |
+| **鸣潮** | `wuthering-waves` | `xxmi` | `xxmi`, `ue-pak` | `WWMI` / UE Pak | 已支持双引擎切换 |
+| **绝区零** | `zzz` | `xxmi` | `xxmi` | `ZZMI` | 标准 XXMI 目录就绪 |
+| **崩坏：星穹铁道** | `honkai-star-rail` | `xxmi` | `xxmi` | `SRMI` | 标准 XXMI 目录就绪 |
+| **原神** | `genshin-impact` | `xxmi` | `xxmi` | `GIMI` | v4.0.0 新增 |
+| **崩坏3** | `honkai-impact-3` | `xxmi` | `xxmi` | `HIMI` | v4.0.0 新增 |
+| **白银之城** | `silver-palace` | `ue-pak` | `ue-pak` | `Aurora` | 已深度实机验证 |
+| **异环** | `neverness-to-everness` | `ue-pak` | `ue-pak` | `Aurora` | 纯 UE Pak / Aurora 就绪 |
 
-详见 [docs/ARCHITECTURE.zh-CN.md](docs/ARCHITECTURE.zh-CN.md)。
-
----
-
-## 4. 游戏实测与集成状态
-
-> [!IMPORTANT]
-> **实机测试说明**：
-> 当前仅有 **《明日方舟：终末地》（EFMI）** 在作者真实游戏环境中完成了全链路深度实测验证。**《鸣潮》（WWMI）、《崩坏：星穹铁道》（SRMI）、《绝区零》（ZZMI）、《异环》（NEMI）** 基于相同 3DMigoto/XXMI 目录与 INI 规则完成代码迁移，仍待更多实机反馈。
-
-| 游戏 | 推荐 MI 分支 | 状态 | 说明 |
-| --- | --- | --- | --- |
-| **明日方舟：终末地** | **EFMI** | 已深度实测验证 | 主力测试平台，完整验证导入、预设、浮窗、启动器与帧桥接链路 |
-| **鸣潮** | **WWMI** | 规则已迁移（待广泛实机验证） | 同构 3DMigoto/XXMI 目录与 INI 解析逻辑 |
-| **崩坏：星穹铁道** | **SRMI** | 规则已迁移（待广泛实机验证） | 同构 3DMigoto/XXMI 目录与 INI 解析逻辑 |
-| **绝区零** | **ZZMI** | 规则已迁移（待广泛实机验证） | 同构 3DMigoto/XXMI 目录与 INI 逻辑 |
-| **异环** | **NEMI** | 规则已迁移（待广泛实机验证） | 同构 3DMigoto/XXMI 目录与 INI 逻辑 |
+自定义通用游戏亦支持在 **3DMigoto / XXMI** 与 **UE Paks** 之间自由切换。
 
 ---
 
 ## 5. 环境要求与兼容说明
 
-- **操作系统**：Windows 10 / Windows 11 64 位（x64）。
-- **WebView2**：依赖系统 Microsoft Edge WebView2 Runtime（启动时自动检测，缺失时提示引导安装）。
-- **本地优先（Local-First）**：数据保存于 `%APPDATA%\ModDeck\`（受限时回退至程序同级 `ModDeck-data\`），全程纯本地离线可用，零遥测上传；可选的版本检测与远端角色词库同步默认均处于关闭/手动触发状态。
+- **操作系统**：Windows 10 / Windows 11 64 位（`x64`）。
+- **WebView2**：依赖系统内置 Microsoft Edge WebView2 Runtime。
+- **本地优先（Local-First）**：数据保存于 `%APPDATA%\ModDeck\`（受限时回退至程序同级 `ModDeck-data\`），零遥测上传。
 
 ---
 
-## 6. 从源码构建
+## 6. 从源码构建与自动化截图
 
 ```bash
 git clone https://github.com/yuzhoujun/ModDeck.git
@@ -142,31 +133,33 @@ npm install
 npm run typecheck
 npm run i18n:check
 cargo test --manifest-path src-tauri/Cargo.toml
+npm run docs:screenshots      # 零侵入 IPC 模拟沙箱 + 无头 Edge 2x WebP 自动截图
 npm run package:portable
 npm run package:installer
 ```
 
-环境前置与发版规则详见 [docs/BUILD.zh-CN.md](docs/BUILD.zh-CN.md)。
+详见 [docs/BUILD.zh-CN.md](docs/BUILD.zh-CN.md)。
 
 ---
 
 ## 7. 更新日志
 
-- v3.x 主干更新日志：[CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md)（[English](CHANGELOG.md)）
+- 当前更新日志：[CHANGELOG.zh-CN.md](CHANGELOG.zh-CN.md)（[English](CHANGELOG.md)）
 - v1.0.0 ~ v2.5.0（Electron 时期）历史归档：[docs/CHANGELOG_V2_ARCHIVE.md](docs/CHANGELOG_V2_ARCHIVE.md)
 
 ---
 
 ## 8. 安全性、免责声明与协作规则
 
-- **纯外部文件管理**：ModDeck 仅操作磁盘 Mod 目录、`d3dx_user.ini`、`d3dx.ini`、`bridge.ini` 文本及发送前台扫描码按键，不注入 DLL 也不修改游戏二进制。
-- **第三方 Mod 风险**：第三方 Mod、Shader 及 XXMI 使用风险需由玩家自行依据各游戏厂商条款评估承担。
-- **Issues-Only 协作模式**：欢迎通过 [GitHub Issues](https://github.com/yuzhoujun/ModDeck/issues) 反馈 Bug、建议与角色词库条目；本项目不接收外部代码 PR（详见 [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md)）。
+- **纯外部文件管理**：ModDeck 仅操作磁盘目录与 `.ini`/`.json` 文本配置，并发送前台扫描码按键，不注入 DLL 也不修改游戏本体。
+- **Issues-Only 协作模式**：欢迎通过 [GitHub Issues](https://github.com/yuzhoujun/ModDeck/issues) 反馈 Bug、建议与词库条目；不接收外部代码 PR（详见 [.github/CONTRIBUTING.md](.github/CONTRIBUTING.md)）。
 - **开源协议**：基于 **[MIT License](LICENSE)** 开源，由 **yuzhoujun** 发起并维护，开发过程中获 DeepSeek 与 Gemini 协作支持。
 
 ---
 
 ## 9. 关联仓库与致谢
 
-- **前置依赖仓库**：[SpectrumQT/XXMI-Launcher](https://github.com/SpectrumQT/XXMI-Launcher) — 面向原神、崩铁、鸣潮、绝区零等游戏的 3DMigoto / XXMI 模组加载平台底座。ModDeck 基于其标准目录结构与 `d3dx.ini` 机制提供本地可视化管理与预设编排能力。
-- **功能参考仓库**：[BakaMai/EFMI-Conflict-Auditor](https://github.com/BakaMai/EFMI-Conflict-Auditor) — ModDeck 的 `IniParams` 全局寄存器竞争审计、`[Present]` 门控检测、小索引 `handling = skip` 提醒及终末地 EFMI 专项兼容诊断规则参考了其核心排查思路。
+- **XXMI / 3DMigoto 前置底座**：[SpectrumQT/XXMI-Launcher](https://github.com/SpectrumQT/XXMI-Launcher)
+- **UE4/UE5 Pak 前置生态**：[Daturaxoxo/Aurora: Lightweight Mod Manager and Mod Platform for Anime Games.](https://github.com/Daturaxoxo/Aurora) — 面向二次元游戏的轻量级 UE Pak / Everlight 模组加载平台，ModDeck 与其保持磁盘级协议互通（不捆绑二进制）。
+- **冲突审计参考**：[BakaMai/EFMI-Conflict-Auditor](https://github.com/BakaMai/EFMI-Conflict-Auditor)
+- **白银之城插件参考**：[ssice-a/SPF](https://github.com/ssice-a/SPF)（参考其 `mod.ini` 热键声明格式与 `[Runtime]` 冲突比对，不捆绑二进制）
