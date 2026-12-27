@@ -4,6 +4,8 @@ import type {
   CharacterHashConflict,
   ClearShaderCacheResult,
   ConfigBundleInspection,
+  CoverPackCommitItem,
+  CoverPackPreviewResult,
   D3dxSyncStatus,
   GameConflictAuditReport,
   ImportConfigBundleOptions,
@@ -373,6 +375,8 @@ export interface ModDeckApi {
   inspectConfigBundle(): Promise<ConfigBundleInspection>
   importConfigBundle(filePath: string, options: ImportConfigBundleOptions): Promise<ImportConfigBundleResult>
   importCoverPack(gameId?: GameId, overwriteExisting?: boolean): Promise<ImportCoverPackResult>
+  previewCoverPack(gameId?: GameId): Promise<CoverPackPreviewResult>
+  commitCoverPack(zipPath: string, selections: CoverPackCommitItem[]): Promise<ImportCoverPackResult>
   reloadF10(): Promise<ToggleResult>
   sendAuroraToggleF9(): Promise<SimpleResult>
   setReloadHotkey(hotkey: string): Promise<{ ok: boolean; hotkey?: string; error?: string }>

@@ -7,6 +7,8 @@ import type {
   CharacterHashConflict,
   ClearShaderCacheResult,
   ConfigBundleInspection,
+  CoverPackCommitItem,
+  CoverPackPreviewResult,
   D3dxSyncStatus,
   EnvironmentCheck,
   ExportPresetResult,
@@ -440,6 +442,15 @@ export function ensureTauriBridge(): void {
       invoke<ImportCoverPackResult>('import_cover_pack', {
         gameId: gameId ?? null,
         overwriteExisting
+      }),
+    previewCoverPack: (gameId) =>
+      invoke<CoverPackPreviewResult>('preview_cover_pack', {
+        gameId: gameId ?? null
+      }),
+    commitCoverPack: (zipPath, selections) =>
+      invoke<ImportCoverPackResult>('commit_cover_pack', {
+        zipPath,
+        selections
       }),
     reloadF10: () => invoke('reload_f10'),
     sendAuroraToggleF9: () => invoke<SimpleResult>('send_aurora_toggle_f9'),

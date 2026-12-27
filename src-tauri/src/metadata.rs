@@ -1,5 +1,7 @@
 use crate::models::{
-    CharacterMeta, ImportCoverPackResult, MetadataStore, Settings, VIRTUAL_UNCATEGORIZED_FOLDER,
+    CharacterMeta, CoverPackCommitItem, CoverPackPreviewItem, CoverPackPreviewResult,
+    CoverPackTierVariant, ImportCoverPackResult, MetadataStore, Settings,
+    VIRTUAL_UNCATEGORIZED_FOLDER,
 };
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine;
@@ -317,6 +319,8 @@ pub fn clear_character_cover_files(
     }
 }
 
+const CANONICAL_COVER_TIERS: [&str; 3] = ["original", "hd", "smooth"];
+
 #[derive(Debug, Clone, Deserialize)]
 struct CoverPackManifestEntry {
     #[serde(default)]
@@ -327,13 +331,513 @@ struct CoverPackManifestEntry {
     folder: Option<String>,
     #[serde(default)]
     aliases: Vec<String>,
-    file: String,
+    #[serde(default)]
+    skin: Option<String>,
+    #[serde(default, rename = "isDefaultSkin")]
+    is_default_skin: Option<bool>,
+    #[serde(default, rename = "qualityScore")]
+    quality_score: Option<i64>,
+    #[serde(default)]
+    file: Option<String>,
+    #[serde(default)]
+    files: HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 struct CoverPackManifest {
+    #[serde(default, rename = "packName")]
+    pack_name: Option<String>,
+    #[serde(default)]
+    tiers: Vec<String>,
     #[serde(default)]
     games: HashMap<String, Vec<CoverPackManifestEntry>>,
+}
+
+struct ParsedCoverPackCandidate {
+    game_id: String,
+    names: Vec<String>,
+    skin: Option<String>,
+    is_default_skin: bool,
+    quality_score: i64,
+    tiers: Vec<(String, String, usize, u64)>, // (tier, safe_zip_path, zip_index, file_size)
+}
+
+fn collect_cover_pack_candidates(
+    archive: &mut zip::ZipArchive<fs::File>,
+    settings: &Settings,
+    target_game_id: Option<&str>,
+) -> (Option<String>, Vec<ParsedCoverPackCandidate>, usize) {
+    let mut entry_map: HashMap<String, (usize, String, u64)> = HashMap::new();
+    let mut manifest_idx: Option<usize> = None;
+    for i in 0..archive.len() {
+        let Ok(entry) = archive.by_index(i) else {
+            continue;
+        };
+        if entry.is_dir() {
+            continue;
+        }
+        let Some(safe_rel) = is_safe_zip_rel_path(entry.name()) else {
+            continue;
+        };
+        if safe_rel.eq_ignore_ascii_case("manifest.json") {
+            manifest_idx = Some(i);
+        }
+        let size = entry.size();
+        entry_map.insert(safe_rel.to_ascii_lowercase(), (i, safe_rel, size));
+    }
+
+    let known_games: HashSet<String> = crate::games::get_all_games(settings)
+        .into_iter()
+        .map(|g| g.id)
+        .collect();
+
+    let mut pack_name: Option<String> = None;
+    let mut candidates: Vec<ParsedCoverPackCandidate> = Vec::new();
+    let mut unmatched_count = 0usize;
+
+    if let Some(midx) = manifest_idx {
+        let mut buf = Vec::new();
+        if let Ok(mut entry) = archive.by_index(midx) {
+            if entry.size() <= 8 * 1024 * 1024 && entry.read_to_end(&mut buf).is_ok() {
+                if let Ok(manifest) = serde_json::from_slice::<CoverPackManifest>(&buf) {
+                    pack_name = manifest.pack_name;
+                    for (raw_gid, items) in manifest.games {
+                        let gid = if raw_gid == "*" || raw_gid.eq_ignore_ascii_case("default") {
+                            match target_game_id {
+                                Some(t) => t.to_string(),
+                                None => continue,
+                            }
+                        } else {
+                            raw_gid.trim().to_string()
+                        };
+                        for item in items {
+                            let mut tiers: Vec<(String, String, usize, u64)> = Vec::new();
+                            for tier_key in CANONICAL_COVER_TIERS {
+                                if let Some(raw_f) = item.files.get(tier_key) {
+                                    if let Some(safe_f) = is_safe_zip_rel_path(raw_f) {
+                                        if is_allowed_pack_image_ext(&safe_f).is_some() {
+                                            if let Some(&(zidx, ref orig_rel, sz)) =
+                                                entry_map.get(&safe_f.to_ascii_lowercase())
+                                            {
+                                                tiers.push((
+                                                    tier_key.to_string(),
+                                                    orig_rel.clone(),
+                                                    zidx,
+                                                    sz,
+                                                ));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if tiers.is_empty() {
+                                if let Some(raw_f) = item.file.as_deref() {
+                                    if let Some(safe_f) = is_safe_zip_rel_path(raw_f) {
+                                        if is_allowed_pack_image_ext(&safe_f).is_some() {
+                                            if let Some(&(zidx, ref orig_rel, sz)) =
+                                                entry_map.get(&safe_f.to_ascii_lowercase())
+                                            {
+                                                let inferred_tier = if safe_f.contains("/original/") {
+                                                    "original"
+                                                } else if safe_f.contains("/smooth/") {
+                                                    "smooth"
+                                                } else {
+                                                    "hd"
+                                                };
+                                                tiers.push((
+                                                    inferred_tier.to_string(),
+                                                    orig_rel.clone(),
+                                                    zidx,
+                                                    sz,
+                                                ));
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            if tiers.is_empty() {
+                                unmatched_count += 1;
+                                continue;
+                            }
+                            let mut names = Vec::new();
+                            if let Some(f) = item.folder {
+                                names.push(f);
+                            }
+                            if let Some(z) = item.zh {
+                                names.push(z);
+                            }
+                            if let Some(e) = item.en {
+                                names.push(e);
+                            }
+                            names.extend(item.aliases);
+                            if names.is_empty() {
+                                unmatched_count += 1;
+                                continue;
+                            }
+                            let max_sz = tiers.iter().map(|t| t.3).max().unwrap_or(0);
+                            let qscore = item
+                                .quality_score
+                                .unwrap_or_else(|| (max_sz / 1024).min(1000) as i64);
+                            candidates.push(ParsedCoverPackCandidate {
+                                game_id: gid.clone(),
+                                names,
+                                skin: item.skin.filter(|s| {
+                                    let tr = s.trim();
+                                    !tr.is_empty() && !tr.eq_ignore_ascii_case("default")
+                                }),
+                                is_default_skin: item.is_default_skin.unwrap_or(true),
+                                quality_score: qscore,
+                                tiers,
+                            });
+                        }
+                    }
+                    let _ = manifest.tiers;
+                }
+            }
+        }
+    } else {
+        let mut sorted_entries: Vec<(String, (usize, String, u64))> =
+            entry_map.into_iter().collect();
+        sorted_entries.sort_by(|a, b| a.0.cmp(&b.0));
+        for (rel_lower, (zidx, orig_rel, sz)) in sorted_entries {
+            if is_allowed_pack_image_ext(&rel_lower).is_none() {
+                continue;
+            }
+            let parts: Vec<&str> = rel_lower.split('/').collect();
+            let (gid, file_part) = if parts.len() >= 2 && known_games.contains(parts[0]) {
+                (parts[0].to_string(), parts[parts.len() - 1])
+            } else if let Some(t) = target_game_id {
+                (t.to_string(), parts[parts.len() - 1])
+            } else {
+                unmatched_count += 1;
+                continue;
+            };
+            let stem = Path::new(file_part)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_string();
+            if stem.is_empty() {
+                unmatched_count += 1;
+                continue;
+            }
+            candidates.push(ParsedCoverPackCandidate {
+                game_id: gid,
+                names: vec![stem],
+                skin: None,
+                is_default_skin: true,
+                quality_score: (sz / 1024).min(1000) as i64,
+                tiers: vec![("hd".to_string(), orig_rel, zidx, sz)],
+            });
+        }
+    }
+
+    (pack_name, candidates, unmatched_count)
+}
+
+fn image_mime_for_ext(path: &str) -> &'static str {
+    let lower = path.to_ascii_lowercase();
+    if lower.ends_with(".webp") {
+        "image/webp"
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        "image/jpeg"
+    } else {
+        "image/png"
+    }
+}
+
+/// Inspects a v1/v2 cover pack ZIP, skips unconfigured games, groups multi-skin candidates
+/// per character folder sorted by quality score, and returns selectable preview items.
+pub fn preview_cover_pack_zip(
+    base_dir: &Path,
+    zip_path: &Path,
+    settings: &Settings,
+    metadata: &MetadataStore,
+    target_game_id: Option<&str>,
+) -> CoverPackPreviewResult {
+    const MAX_PREVIEW_BYTES: u64 = 350 * 1024;
+    let err_res = |msg: String| CoverPackPreviewResult {
+        ok: false,
+        zip_path: zip_path.to_string_lossy().to_string(),
+        pack_name: None,
+        available_tiers: Vec::new(),
+        items: Vec::new(),
+        unmatched_count: 0,
+        skipped_unconfigured_games: Vec::new(),
+        error: Some(msg),
+    };
+
+    let Ok(file) = fs::File::open(zip_path) else {
+        return err_res("Cover pack archive does not exist".to_string());
+    };
+    let Ok(mut archive) = zip::ZipArchive::new(file) else {
+        return err_res("Invalid ZIP archive".to_string());
+    };
+
+    let (pack_name, candidates, mut unmatched_count) =
+        collect_cover_pack_candidates(&mut archive, settings, target_game_id);
+
+    let mut lookup_cache: HashMap<String, (HashMap<String, String>, HashMap<String, PathBuf>)> =
+        HashMap::new();
+    let mut skipped_unconfigured_set: HashSet<String> = HashSet::new();
+    let mut grouped: HashMap<(String, String), Vec<ParsedCoverPackCandidate>> = HashMap::new();
+
+    for cand in candidates {
+        if !is_game_mods_configured(settings, &cand.game_id) {
+            skipped_unconfigured_set.insert(cand.game_id);
+            continue;
+        }
+        let (key_to_folder, _) = lookup_cache
+            .entry(cand.game_id.clone())
+            .or_insert_with(|| build_game_folder_lookup(base_dir, settings, metadata, &cand.game_id));
+        let matched_folder = cand.names.iter().find_map(|n| {
+            let norm = crate::roster::normalize_match_text(n);
+            key_to_folder.get(&norm).cloned()
+        });
+        let Some(folder) = matched_folder else {
+            unmatched_count += 1;
+            continue;
+        };
+        grouped
+            .entry((cand.game_id.clone(), folder))
+            .or_default()
+            .push(cand);
+    }
+
+    let mut all_tiers_set: HashSet<String> = HashSet::new();
+    let mut items: Vec<CoverPackPreviewItem> = Vec::new();
+    let mut keys: Vec<(String, String)> = grouped.keys().cloned().collect();
+    keys.sort();
+
+    for (gid, folder) in keys {
+        let mut group = grouped.remove(&(gid.clone(), folder.clone())).unwrap_or_default();
+        if group.is_empty() {
+            continue;
+        }
+        let skin_count = group.len();
+        // Sort candidates highest-to-lowest: qualityScore, isDefaultSkin, tier count, max file size
+        group.sort_by(|a, b| {
+            let max_a = a.tiers.iter().map(|t| t.3).max().unwrap_or(0);
+            let max_b = b.tiers.iter().map(|t| t.3).max().unwrap_or(0);
+            b.quality_score
+                .cmp(&a.quality_score)
+                .then_with(|| b.is_default_skin.cmp(&a.is_default_skin))
+                .then_with(|| b.tiers.len().cmp(&a.tiers.len()))
+                .then_with(|| max_b.cmp(&max_a))
+        });
+
+        let best = &group[0];
+        let mut tier_map: HashMap<String, (String, usize, u64)> = HashMap::new();
+        for cand in &group {
+            for (tk, rel, zidx, sz) in &cand.tiers {
+                tier_map
+                    .entry(tk.clone())
+                    .or_insert_with(|| (rel.clone(), *zidx, *sz));
+            }
+        }
+
+        let mut available_tiers: Vec<CoverPackTierVariant> = Vec::new();
+        for tk in CANONICAL_COVER_TIERS {
+            if let Some((rel, _, sz)) = tier_map.get(tk) {
+                all_tiers_set.insert(tk.to_string());
+                available_tiers.push(CoverPackTierVariant {
+                    tier: tk.to_string(),
+                    zip_path: rel.clone(),
+                    file_size: *sz,
+                });
+            }
+        }
+
+        // Build lightweight thumbnail data URL from smallest tier (smooth -> hd -> original)
+        let mut preview_data_url: Option<String> = None;
+        for tk in ["smooth", "hd", "original"] {
+            if let Some((rel, zidx, sz)) = tier_map.get(tk) {
+                if *sz > 0 && *sz <= MAX_PREVIEW_BYTES {
+                    let mut buf = Vec::new();
+                    if let Ok(entry) = archive.by_index(*zidx) {
+                        let mut limited = entry.take(MAX_PREVIEW_BYTES + 1);
+                        if limited.read_to_end(&mut buf).is_ok()
+                            && buf.len() as u64 <= MAX_PREVIEW_BYTES
+                        {
+                            let mime = image_mime_for_ext(rel);
+                            preview_data_url = Some(format!(
+                                "data:{mime};base64,{}",
+                                BASE64_STANDARD.encode(&buf)
+                            ));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        let folder_dir = lookup_cache
+            .get(&gid)
+            .and_then(|(_, paths)| paths.get(&folder))
+            .map(PathBuf::as_path);
+        let has_existing_cover =
+            folder_already_has_cover(base_dir, metadata, &gid, &folder, folder_dir);
+        let meta = get_character_meta(metadata, &gid, &folder);
+        let stripped = crate::ue_pak::strip_aurora_group_prefix(&folder).to_string();
+        let display_name = meta
+            .and_then(|m| m.display_name.clone())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| stripped.clone());
+        let en_name = meta
+            .and_then(|m| m.canonical_en_name.clone())
+            .unwrap_or_default();
+
+        items.push(CoverPackPreviewItem {
+            id: format!("{gid}::{folder}"),
+            game_id: gid,
+            folder,
+            display_name,
+            en_name,
+            has_existing_cover,
+            selected_skin: best.skin.clone(),
+            skin_count,
+            quality_score: best.quality_score,
+            preview_data_url,
+            available_tiers,
+        });
+    }
+
+    let ordered_tiers: Vec<String> = CANONICAL_COVER_TIERS
+        .iter()
+        .filter(|t| all_tiers_set.contains(**t))
+        .map(|t| (*t).to_string())
+        .collect();
+    let mut skipped_unconfigured_games: Vec<String> =
+        skipped_unconfigured_set.into_iter().collect();
+    skipped_unconfigured_games.sort();
+
+    CoverPackPreviewResult {
+        ok: true,
+        zip_path: zip_path.to_string_lossy().to_string(),
+        pack_name,
+        available_tiers: ordered_tiers,
+        items,
+        unmatched_count,
+        skipped_unconfigured_games,
+        error: None,
+    }
+}
+
+/// Applies user-selected cover pack items (with chosen quality tier paths) into `covers/`.
+pub fn commit_cover_pack_zip(
+    base_dir: &Path,
+    zip_path: &Path,
+    settings: &Settings,
+    metadata: &mut MetadataStore,
+    selections: &[CoverPackCommitItem],
+) -> ImportCoverPackResult {
+    const MAX_IMAGE_BYTES: u64 = 25 * 1024 * 1024;
+    let empty_err = |msg: String| ImportCoverPackResult {
+        ok: false,
+        matched_count: 0,
+        skipped_count: 0,
+        unmatched_count: 0,
+        games_affected: Vec::new(),
+        skipped_unconfigured_games: Vec::new(),
+        error: Some(msg),
+    };
+
+    let Ok(file) = fs::File::open(zip_path) else {
+        return empty_err("Cover pack archive does not exist".to_string());
+    };
+    let Ok(mut archive) = zip::ZipArchive::new(file) else {
+        return empty_err("Invalid ZIP archive".to_string());
+    };
+
+    let mut entry_indices: HashMap<String, usize> = HashMap::new();
+    for i in 0..archive.len() {
+        let Ok(entry) = archive.by_index(i) else {
+            continue;
+        };
+        if entry.is_dir() {
+            continue;
+        }
+        if let Some(safe_rel) = is_safe_zip_rel_path(entry.name()) {
+            entry_indices.insert(safe_rel.to_ascii_lowercase(), i);
+        }
+    }
+
+    let mut matched_count = 0usize;
+    let mut skipped_count = 0usize;
+    let mut unmatched_count = 0usize;
+    let mut affected_set: HashSet<String> = HashSet::new();
+    let mut skipped_unconfigured_set: HashSet<String> = HashSet::new();
+
+    for sel in selections {
+        if !is_game_mods_configured(settings, &sel.game_id) {
+            skipped_unconfigured_set.insert(sel.game_id.clone());
+            skipped_count += 1;
+            continue;
+        }
+        let Some(safe_rel) = is_safe_zip_rel_path(&sel.zip_path) else {
+            unmatched_count += 1;
+            continue;
+        };
+        let Some(ext) = is_allowed_pack_image_ext(&safe_rel) else {
+            unmatched_count += 1;
+            continue;
+        };
+        let Some(&zidx) = entry_indices.get(&safe_rel.to_ascii_lowercase()) else {
+            unmatched_count += 1;
+            continue;
+        };
+        let mut bytes = Vec::new();
+        {
+            let Ok(entry) = archive.by_index(zidx) else {
+                unmatched_count += 1;
+                continue;
+            };
+            if entry.size() == 0 || entry.size() > MAX_IMAGE_BYTES {
+                unmatched_count += 1;
+                continue;
+            }
+            let mut limited = entry.take(MAX_IMAGE_BYTES + 1);
+            if limited.read_to_end(&mut bytes).is_err() || bytes.len() as u64 > MAX_IMAGE_BYTES {
+                unmatched_count += 1;
+                continue;
+            }
+        }
+        match write_cover_bytes_cached(base_dir, &sel.game_id, &sel.folder, ext, &bytes) {
+            Ok(rel_key) => {
+                let mut meta = get_character_meta(metadata, &sel.game_id, &sel.folder)
+                    .cloned()
+                    .unwrap_or_default();
+                meta.cover_file = Some(rel_key);
+                set_character_meta(metadata, &sel.game_id, &sel.folder, meta);
+                matched_count += 1;
+                affected_set.insert(sel.game_id.clone());
+            }
+            Err(_) => {
+                unmatched_count += 1;
+            }
+        }
+    }
+
+    if matched_count > 0 {
+        if let Err(err) = save_metadata(base_dir, metadata) {
+            return empty_err(err);
+        }
+    }
+
+    let mut games_affected: Vec<String> = affected_set.into_iter().collect();
+    games_affected.sort();
+    let mut skipped_unconfigured_games: Vec<String> =
+        skipped_unconfigured_set.into_iter().collect();
+    skipped_unconfigured_games.sort();
+    ImportCoverPackResult {
+        ok: true,
+        matched_count,
+        skipped_count,
+        unmatched_count,
+        games_affected,
+        skipped_unconfigured_games,
+        error: None,
+    }
 }
 
 fn is_safe_zip_rel_path(raw: &str) -> Option<String> {
@@ -579,7 +1083,7 @@ pub fn import_cover_pack_zip(
     if let Some(midx) = manifest_idx {
         let mut buf = Vec::new();
         if let Ok(mut entry) = archive.by_index(midx) {
-            if entry.size() <= 4 * 1024 * 1024 && entry.read_to_end(&mut buf).is_ok() {
+            if entry.size() <= 8 * 1024 * 1024 && entry.read_to_end(&mut buf).is_ok() {
                 if let Ok(manifest) = serde_json::from_slice::<CoverPackManifest>(&buf) {
                     for (raw_gid, items) in manifest.games {
                         let gid = if raw_gid == "*" || raw_gid.eq_ignore_ascii_case("default") {
@@ -591,7 +1095,15 @@ pub fn import_cover_pack_zip(
                             raw_gid.trim().to_string()
                         };
                         for item in items {
-                            let Some(safe_file) = is_safe_zip_rel_path(&item.file) else {
+                            let resolved_file = ["hd", "smooth", "original"]
+                                .iter()
+                                .find_map(|tk| item.files.get(*tk).map(String::as_str))
+                                .or(item.file.as_deref());
+                            let Some(raw_file) = resolved_file else {
+                                unmatched_count += 1;
+                                continue;
+                            };
+                            let Some(safe_file) = is_safe_zip_rel_path(raw_file) else {
                                 unmatched_count += 1;
                                 continue;
                             };
@@ -926,6 +1438,162 @@ mod tests {
         let res3 = import_cover_pack_zip(&base_dir, &zip_path, &settings, &mut meta, None, true);
         assert_eq!(res3.matched_count, 2);
         assert_eq!(res3.skipped_count, 1);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn preview_and_commit_cover_pack_v2_tiers_skins_and_selective_override() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!(
+            "moddeck-cover-pack-v2-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let base_dir = root.join("app");
+        let ef_mods = root.join("ef_mods");
+        fs::create_dir_all(ef_mods.join("埃特拉")).unwrap();
+        fs::create_dir_all(ef_mods.join("陈千语")).unwrap();
+
+        let mut settings = crate::settings::default_settings();
+        settings.games.insert(
+            "endfield".to_string(),
+            crate::models::GameSettings {
+                mods_path: ef_mods.to_string_lossy().to_string(),
+                ..Default::default()
+            },
+        );
+
+        // Give 埃特拉 an existing cover so has_existing_cover = true
+        let mut meta = MetadataStore::default();
+        let existing_rel =
+            write_cover_bytes_cached(&base_dir, "endfield", "埃特拉", ".png", b"OLD_COVER")
+                .unwrap();
+        set_character_meta(
+            &mut meta,
+            "endfield",
+            "埃特拉",
+            CharacterMeta {
+                cover_file: Some(existing_rel),
+                ..Default::default()
+            },
+        );
+
+        let zip_path = root.join("pack_v2.zip");
+        {
+            let file = fs::File::create(&zip_path).unwrap();
+            let mut z = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("manifest.json", opts).unwrap();
+            z.write_all(
+                r#"{
+                    "schemaVersion": 2,
+                    "packName": "Demo v2 Pack",
+                    "tiers": ["original", "hd", "smooth"],
+                    "games": {
+                        "endfield": [
+                            {
+                                "zh": "陈千语",
+                                "en": "ChenQianyu",
+                                "skin": "alt_low",
+                                "isDefaultSkin": false,
+                                "qualityScore": 900,
+                                "files": {
+                                    "hd": "endfield/hd/chen_low.png",
+                                    "smooth": "endfield/smooth/chen_low.webp"
+                                }
+                            },
+                            {
+                                "zh": "陈千语",
+                                "en": "ChenQianyu",
+                                "skin": "default",
+                                "isDefaultSkin": true,
+                                "qualityScore": 1650,
+                                "files": {
+                                    "original": "endfield/original/chen_best.png",
+                                    "hd": "endfield/hd/chen_best.png",
+                                    "smooth": "endfield/smooth/chen_best.webp"
+                                }
+                            },
+                            {
+                                "zh": "埃特拉",
+                                "en": "Estella",
+                                "qualityScore": 1500,
+                                "files": {
+                                    "original": "endfield/original/estella.png",
+                                    "hd": "endfield/hd/estella.png",
+                                    "smooth": "endfield/smooth/estella.webp"
+                                }
+                            }
+                        ],
+                        "genshin-impact": [
+                            {
+                                "zh": "神里绫华",
+                                "en": "Ayaka",
+                                "files": { "smooth": "genshin-impact/smooth/ayaka.webp" }
+                            }
+                        ]
+                    }
+                }"#
+                .as_bytes(),
+            )
+            .unwrap();
+            for (p, b) in [
+                ("endfield/hd/chen_low.png", b"CHEN_LOW_HD".as_slice()),
+                ("endfield/smooth/chen_low.webp", b"CHEN_LOW_SM".as_slice()),
+                ("endfield/original/chen_best.png", b"CHEN_BEST_ORIG".as_slice()),
+                ("endfield/hd/chen_best.png", b"CHEN_BEST_HD".as_slice()),
+                ("endfield/smooth/chen_best.webp", b"CHEN_BEST_SM".as_slice()),
+                ("endfield/original/estella.png", b"EST_ORIG".as_slice()),
+                ("endfield/hd/estella.png", b"EST_HD".as_slice()),
+                ("endfield/smooth/estella.webp", b"EST_SM".as_slice()),
+                ("genshin-impact/smooth/ayaka.webp", b"AYAKA_SM".as_slice()),
+            ] {
+                z.start_file(p, opts).unwrap();
+                z.write_all(b).unwrap();
+            }
+            z.finish().unwrap();
+        }
+
+        let preview = preview_cover_pack_zip(&base_dir, &zip_path, &settings, &meta, None);
+        assert!(preview.ok);
+        assert_eq!(preview.pack_name.as_deref(), Some("Demo v2 Pack"));
+        assert_eq!(preview.available_tiers, vec!["original", "hd", "smooth"]);
+        assert_eq!(preview.skipped_unconfigured_games, vec!["genshin-impact"]);
+        assert_eq!(preview.items.len(), 2);
+
+        let est = preview.items.iter().find(|i| i.folder == "埃特拉").unwrap();
+        assert!(est.has_existing_cover);
+        let chen = preview.items.iter().find(|i| i.folder == "陈千语").unwrap();
+        assert!(!chen.has_existing_cover);
+        assert_eq!(chen.skin_count, 2);
+        assert_eq!(chen.quality_score, 1650);
+        assert!(chen.preview_data_url.as_deref().unwrap().starts_with("data:image/webp;base64,"));
+        let chen_orig = chen.available_tiers.iter().find(|t| t.tier == "original").unwrap();
+        assert_eq!(chen_orig.zip_path, "endfield/original/chen_best.png");
+
+        // Selective commit: only import 陈千语 using original tier, leave 埃特拉 untouched
+        let commit_res = commit_cover_pack_zip(
+            &base_dir,
+            &zip_path,
+            &settings,
+            &mut meta,
+            &[CoverPackCommitItem {
+                game_id: "endfield".to_string(),
+                folder: "陈千语".to_string(),
+                zip_path: chen_orig.zip_path.clone(),
+            }],
+        );
+        assert!(commit_res.ok);
+        assert_eq!(commit_res.matched_count, 1);
+        let chen_cf = get_character_meta(&meta, "endfield", "陈千语")
+            .and_then(|m| m.cover_file.clone())
+            .unwrap();
+        assert_eq!(fs::read(cover_path(&base_dir, "endfield", &chen_cf)).unwrap(), b"CHEN_BEST_ORIG");
+        let est_cf = get_character_meta(&meta, "endfield", "埃特拉")
+            .and_then(|m| m.cover_file.clone())
+            .unwrap();
+        assert_eq!(fs::read(cover_path(&base_dir, "endfield", &est_cf)).unwrap(), b"OLD_COVER");
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -27,7 +27,8 @@ use metadata::{
 };
 use models::{
     AppInfo, AutoCategorizeResult, AutoDetectPathsResult, Bootstrap, CharacterHashConflict,
-    CharacterMeta, ClearShaderCacheResult, ConfigBundleInspection, CreateCharacterInput,
+    CharacterMeta, ClearShaderCacheResult, ConfigBundleInspection, CoverPackCommitItem,
+    CoverPackPreviewResult, CreateCharacterInput,
     CustomGameMutationResult, D3dxSyncStatus, EnvironmentCheck, ExportPresetResult,
     GameConflictAuditReport, GameSettings, GameSnapshot, HotkeyResult, ImportCommitRequest,
     ImportConfigBundleOptions, ImportConfigBundleResult, ImportCoverPackResult, ImportParseRequest, ImportParseResult,
@@ -3281,6 +3282,98 @@ async fn import_cover_pack(
 }
 
 #[tauri::command]
+async fn preview_cover_pack(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    game_id: Option<String>,
+) -> Result<CoverPackPreviewResult, String> {
+    let app_clone = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        app_clone
+            .dialog()
+            .file()
+            .add_filter("ZIP Archive", &["zip"])
+            .blocking_pick_file()
+    })
+    .await
+    .map_err(|e| format!("Dialog task failed: {e}"))?;
+
+    let Some(FilePath::Path(zip_path)) = picked else {
+        return Ok(CoverPackPreviewResult {
+            ok: false,
+            zip_path: String::new(),
+            pack_name: None,
+            available_tiers: Vec::new(),
+            items: Vec::new(),
+            unmatched_count: 0,
+            skipped_unconfigured_games: Vec::new(),
+            error: None,
+        });
+    };
+
+    let (base_dir, settings, meta) = {
+        let guard = state.0.lock().expect("state lock");
+        (
+            guard.base_dir.clone(),
+            guard.settings.clone(),
+            guard.metadata.clone(),
+        )
+    };
+    let target_gid = game_id.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        metadata::preview_cover_pack_zip(
+            &base_dir,
+            &zip_path,
+            &settings,
+            &meta,
+            target_gid.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("Cover pack preview failed: {e}"))
+}
+
+#[tauri::command]
+async fn commit_cover_pack(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    zip_path: String,
+    selections: Vec<CoverPackCommitItem>,
+) -> Result<ImportCoverPackResult, String> {
+    let (base_dir, settings, mut meta) = {
+        let guard = state.0.lock().expect("state lock");
+        (
+            guard.base_dir.clone(),
+            guard.settings.clone(),
+            guard.metadata.clone(),
+        )
+    };
+    let path_buf = PathBuf::from(&zip_path);
+    let (res, next_meta) = tauri::async_runtime::spawn_blocking(move || {
+        let res = metadata::commit_cover_pack_zip(
+            &base_dir,
+            &path_buf,
+            &settings,
+            &mut meta,
+            &selections,
+        );
+        (res, meta)
+    })
+    .await
+    .map_err(|e| format!("Cover pack commit failed: {e}"))?;
+
+    if res.ok && res.matched_count > 0 {
+        {
+            let mut guard = state.0.lock().expect("state lock");
+            guard.metadata = next_meta;
+        }
+        let first_gid = res.games_affected.first().map(String::as_str);
+        emit_state_changed(&app, first_gid, None);
+    }
+    Ok(res)
+}
+
+#[tauri::command]
 fn import_config_bundle(
     app: AppHandle,
     state: State<'_, AppState>,
@@ -5341,6 +5434,8 @@ pub fn run() {
             inspect_config_bundle,
             import_config_bundle,
             import_cover_pack,
+            preview_cover_pack,
+            commit_cover_pack,
             analyze_mod_ini,
             scan_character_hash_conflicts,
             add_variable_ignore_rule,

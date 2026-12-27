@@ -903,6 +903,45 @@ export interface ImportCoverPackResult {
   error?: string
 }
 
+export type CoverPackTier = 'original' | 'hd' | 'smooth'
+
+export interface CoverPackTierVariant {
+  tier: CoverPackTier | string
+  zipPath: string
+  fileSize: number
+}
+
+export interface CoverPackPreviewItem {
+  id: string
+  gameId: string
+  folder: string
+  displayName: string
+  enName: string
+  hasExistingCover: boolean
+  selectedSkin?: string
+  skinCount: number
+  qualityScore: number
+  previewDataUrl?: string
+  availableTiers: CoverPackTierVariant[]
+}
+
+export interface CoverPackPreviewResult {
+  ok: boolean
+  zipPath: string
+  packName?: string
+  availableTiers: string[]
+  items: CoverPackPreviewItem[]
+  unmatchedCount: number
+  skippedUnconfiguredGames?: string[]
+  error?: string
+}
+
+export interface CoverPackCommitItem {
+  gameId: string
+  folder: string
+  zipPath: string
+}
+
 /**
  * 判断是否为非独立角色的功能/工具/UI/世界等系统级分类目录
  */

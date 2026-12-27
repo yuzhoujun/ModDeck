@@ -1504,3 +1504,53 @@ pub struct ImportCoverPackResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoverPackTierVariant {
+    pub tier: String,
+    pub zip_path: String,
+    pub file_size: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoverPackPreviewItem {
+    pub id: String,
+    pub game_id: String,
+    pub folder: String,
+    pub display_name: String,
+    pub en_name: String,
+    pub has_existing_cover: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selected_skin: Option<String>,
+    pub skin_count: usize,
+    pub quality_score: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_data_url: Option<String>,
+    pub available_tiers: Vec<CoverPackTierVariant>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoverPackPreviewResult {
+    pub ok: bool,
+    pub zip_path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pack_name: Option<String>,
+    pub available_tiers: Vec<String>,
+    pub items: Vec<CoverPackPreviewItem>,
+    pub unmatched_count: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skipped_unconfigured_games: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CoverPackCommitItem {
+    pub game_id: String,
+    pub folder: String,
+    pub zip_path: String,
+}

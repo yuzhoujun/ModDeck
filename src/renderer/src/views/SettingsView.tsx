@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import type {
   AppInfo,
   ConfigBundleInspection,
+  CoverPackCommitItem,
+  CoverPackPreviewResult,
   EnvironmentCheck,
   GameDef,
   InstallModeInfo,
@@ -14,6 +16,7 @@ import type {
 } from '../../../shared/types'
 import { Icon } from '../components/Icon'
 import { Modal } from '../components/Modal'
+import { CoverPackImportModal } from '../components/CoverPackImportModal'
 import { ReleaseNotesView } from '../components/ReleaseNotesView'
 import type { IconName } from '../components/Icon'
 import { errorMessage, formatBytes } from '../utils'
@@ -117,7 +120,7 @@ export function SettingsView({
   const [preserveExistingPaths, setPreserveExistingPaths] = useState(true)
   const [bundleBusy, setBundleBusy] = useState(false)
   const [coverPackBusy, setCoverPackBusy] = useState(false)
-  const [coverPackOverwrite, setCoverPackOverwrite] = useState(true)
+  const [coverPackPreview, setCoverPackPreview] = useState<CoverPackPreviewResult | null>(null)
   const [restoringBackupId, setRestoringBackupId] = useState<string | null>(null)
   const [pruningBackups, setPruningBackups] = useState(false)
   const [installMode, setInstallMode] = useState<InstallModeInfo | null>(null)
@@ -648,16 +651,50 @@ export function SettingsView({
   async function handleImportCoverPack() {
     setCoverPackBusy(true)
     try {
-      const res = await window.moddeck.importCoverPack(undefined, coverPackOverwrite)
+      const res = await window.moddeck.previewCoverPack(undefined)
       if (!res.ok) {
         if (res.error) onNotify(res.error, 'err')
         return
       }
-      const skippedGames = res.skippedUnconfiguredGames ?? []
+      if (res.items.length === 0) {
+        const skippedGames = res.skippedUnconfiguredGames ?? []
+        const skippedNames = skippedGames
+          .map((gid) => {
+            const g = games.find((item) => item.id === gid)
+            return g ? getLocaleGameShortName(g, effectiveLocale) : gid
+          })
+          .join(effectiveLocale === 'zh-CN' ? '、' : ', ')
+        const emptyMsg = t('settings.storage.coverPackEmpty')
+        onNotify(
+          skippedGames.length > 0
+            ? `${emptyMsg}${t('settings.storage.coverPackSkippedUnconfigured', { games: skippedNames })}`
+            : emptyMsg,
+          'info'
+        )
+        return
+      }
+      setCoverPackPreview(res)
+    } catch (error) {
+      onNotify(errorMessage(error), 'err')
+    } finally {
+      setCoverPackBusy(false)
+    }
+  }
+
+  async function handleConfirmCoverPack(selections: CoverPackCommitItem[]) {
+    if (!coverPackPreview) return
+    setCoverPackBusy(true)
+    try {
+      const res = await window.moddeck.commitCoverPack(coverPackPreview.zipPath, selections)
+      if (!res.ok) {
+        if (res.error) onNotify(res.error, 'err')
+        return
+      }
+      const skippedGames = coverPackPreview.skippedUnconfiguredGames ?? []
       const baseMsg = t('settings.storage.coverPackSuccess', {
         matched: res.matchedCount,
-        skipped: res.skippedCount,
-        unmatched: res.unmatchedCount
+        skipped: coverPackPreview.items.length - res.matchedCount,
+        unmatched: coverPackPreview.unmatchedCount
       })
       const skippedNames = skippedGames
         .map((gid) => {
@@ -669,6 +706,7 @@ export function SettingsView({
         skippedGames.length > 0
           ? `${baseMsg}${t('settings.storage.coverPackSkippedUnconfigured', { games: skippedNames })}`
           : baseMsg
+      setCoverPackPreview(null)
       onNotify(fullMsg, res.matchedCount > 0 ? 'ok' : 'info')
       await refreshStorageOverview()
     } catch (error) {
@@ -2428,15 +2466,16 @@ export function SettingsView({
                 <Icon name="upload" size={14} />
                 {coverPackBusy ? t('common.importing') : t('settings.storage.coverPackImportBtn')}
               </button>
-              <label className="check-row" style={{ padding: 0 }}>
-                <input
-                  type="checkbox"
-                  checked={coverPackOverwrite}
-                  onChange={(e) => setCoverPackOverwrite(e.target.checked)}
-                />
-                <span className="small">{t('settings.storage.coverPackOverwrite')}</span>
-              </label>
             </div>
+            {coverPackPreview ? (
+              <CoverPackImportModal
+                preview={coverPackPreview}
+                games={games}
+                busy={coverPackBusy}
+                onClose={() => setCoverPackPreview(null)}
+                onConfirm={handleConfirmCoverPack}
+              />
+            ) : null}
           </section>
 
           <section className="settings-card">
