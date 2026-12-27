@@ -3,15 +3,19 @@ import type {
   CharacterHashConflict,
   CharacterInfo,
   GameDef,
+  GameId,
   ModDetails,
   ModEngine,
   ModInfo,
+  Settings,
   UiSettings
 } from '../../../shared/types'
+import { ContextMenu, type ContextMenuItem } from '../components/ContextMenu'
 import { Icon } from '../components/Icon'
 import { ImportDropdown } from '../components/ImportDropdown'
 import { ModDetailsPanel } from '../components/ModDetailsPanel'
 import { ModRow } from '../components/ModRow'
+import { MoveModModal } from '../components/MoveModModal'
 import { displayNameOf, initialOf, modMatches } from '../utils'
 import { useI18n, getLocaleCharacterName, getLocaleGameName } from '../i18n'
 
@@ -40,11 +44,21 @@ export function CharacterView({
   onAutoCategorize,
   onReorderMods,
   engine = 'xxmi',
+  games = [],
+  settings,
+  rosterMap,
+  currentCharacters = [],
+  onMoveMod,
   onRefresh,
   onNotify
 }: {
   game: GameDef
   engine?: ModEngine
+  games?: GameDef[]
+  settings?: Settings
+  rosterMap?: Record<string, string[]>
+  currentCharacters?: CharacterInfo[]
+  onMoveMod?: (mod: ModInfo, dstGameId: GameId, dstCharacter: string) => Promise<void>
   character: CharacterInfo
   mods: ModInfo[]
   loading: boolean
@@ -78,6 +92,8 @@ export function CharacterView({
   const [checked, setChecked] = useState<Set<string>>(new Set())
   const [conflicts, setConflicts] = useState<CharacterHashConflict[]>([])
   const [conflictsExpanded, setConflictsExpanded] = useState(false)
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number; mod: ModInfo } | null>(null)
+  const [movingMod, setMovingMod] = useState<ModInfo | null>(null)
 
   const { t, effectiveLocale } = useI18n()
   const name = getLocaleCharacterName(character, effectiveLocale)
@@ -460,6 +476,11 @@ export function CharacterView({
                     })
                   }
                   onSelect={() => void loadDetails(mod)}
+                  onContextMenu={(event) => {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    setContextMenu({ x: event.clientX, y: event.clientY, mod })
+                  }}
                   onToggle={() => void toggleAndRefresh(mod)}
                   onOpen={() => onOpen(mod)}
                   onDelete={() => {
@@ -506,6 +527,13 @@ export function CharacterView({
             onOpen={() => {
               if (selectedMod) onOpen(selectedMod)
             }}
+            onMove={
+              onMoveMod && settings
+                ? () => {
+                    if (selectedMod) setMovingMod(selectedMod)
+                  }
+                : undefined
+            }
             onDelete={() => {
               if (!selectedMod) return
               void onDelete(selectedMod)
@@ -523,6 +551,70 @@ export function CharacterView({
           />
         ) : null}
       </div>
+
+      {contextMenu ? (
+        <ContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          onClose={() => setContextMenu(null)}
+          items={(() => {
+            const target = contextMenu.mod
+            const menuItems: ContextMenuItem[] = [
+              {
+                id: 'toggle',
+                label: target.enabled ? t('common.disable') : t('common.enable'),
+                icon: target.enabled ? 'close' : 'check',
+                onClick: () => void toggleAndRefresh(target)
+              }
+            ]
+            if (onMoveMod && settings) {
+              menuItems.push({
+                id: 'move',
+                label: t('character.contextMoveMod'),
+                icon: 'chevronRight',
+                onClick: () => setMovingMod(target)
+              })
+            }
+            menuItems.push({
+              id: 'open',
+              label: t('common.openFolder'),
+              icon: 'folder',
+              onClick: () => onOpen(target)
+            })
+            menuItems.push({
+              id: 'delete',
+              label: t('common.delete'),
+              icon: 'trash',
+              danger: true,
+              dividerBefore: true,
+              onClick: () => void onDelete(target)
+            })
+            return menuItems
+          })()}
+        />
+      ) : null}
+
+      {movingMod && settings && onMoveMod ? (
+        <MoveModModal
+          mod={movingMod}
+          sourceGame={game}
+          sourceCharacter={character.folder}
+          games={games}
+          settings={settings}
+          rosterMap={rosterMap}
+          currentCharacters={currentCharacters}
+          onClose={() => setMovingMod(null)}
+          onConfirm={async (dstGameId, dstCharacter) => {
+            const target = movingMod
+            await onMoveMod(target, dstGameId, dstCharacter)
+            if (selectedName === target.name) {
+              setSelectedName(null)
+              setDetails(null)
+            }
+            setMovingMod(null)
+          }}
+        />
+      ) : null}
     </div>
   )
 }

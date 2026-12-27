@@ -111,6 +111,7 @@ export function ConflictAuditModal({
     }
   }
 
+  const isUePak = report?.environment?.engine === 'ue-pak'
   const items = report?.items || []
   const charScopedItems = charFilter
     ? items.filter((item) => item.locations.some((loc) => loc.characterFolder === charFilter))
@@ -242,7 +243,7 @@ export function ConflictAuditModal({
                     ) : null}
                   </div>
                   <div className="audit-loc-actions">
-                    {loc.file ? (
+                    {loc.file && loc.file.toLowerCase().endsWith('.ini') ? (
                       <button
                         type="button"
                         className="btn ghost tiny-btn"
@@ -354,10 +355,15 @@ export function ConflictAuditModal({
         <div className="audit-modal-body">
           <div className="audit-summary-bar">
             <div className="muted small">
-              {t('audit.scannedSummary', {
-                mods: report.scannedMods,
-                inis: report.scannedIniFiles
-              })}
+              {isUePak
+                ? t('audit.ueScannedSummary', {
+                    mods: report.scannedMods,
+                    paks: report.scannedIniFiles
+                  })
+                : t('audit.scannedSummary', {
+                    mods: report.scannedMods,
+                    inis: report.scannedIniFiles
+                  })}
             </div>
             <div className="audit-filter-chips">
               <button
@@ -406,20 +412,24 @@ export function ConflictAuditModal({
             >
               {t('audit.catRender')} ({renderCount})
             </button>
-            <button
-              type="button"
-              className={`chip-btn${catFilter === 'registers' ? ' active' : ''}`}
-              onClick={() => setCatFilter('registers')}
-            >
-              {t('audit.catRegisters')} ({registerCount})
-            </button>
-            <button
-              type="button"
-              className={`chip-btn${catFilter === 'hotkeys' ? ' active' : ''}`}
-              onClick={() => setCatFilter('hotkeys')}
-            >
-              {t('audit.catHotkeys')} ({hotkeyCount})
-            </button>
+            {(!isUePak || registerCount > 0) ? (
+              <button
+                type="button"
+                className={`chip-btn${catFilter === 'registers' ? ' active' : ''}`}
+                onClick={() => setCatFilter('registers')}
+              >
+                {t('audit.catRegisters')} ({registerCount})
+              </button>
+            ) : null}
+            {(!isUePak || hotkeyCount > 0) ? (
+              <button
+                type="button"
+                className={`chip-btn${catFilter === 'hotkeys' ? ' active' : ''}`}
+                onClick={() => setCatFilter('hotkeys')}
+              >
+                {t('audit.catHotkeys')} ({hotkeyCount})
+              </button>
+            ) : null}
             {charFilter ? (
               <button
                 type="button"

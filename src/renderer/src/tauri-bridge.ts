@@ -19,6 +19,7 @@ import type {
   ImportRosterResult,
   AutoCategorizeResult,
   NormalizeCharacterFoldersResult,
+  MoveModResult,
   InstallModeInfo,
   ModDetails,
   ModDocReadResult,
@@ -368,7 +369,8 @@ export function ensureTauriBridge(): void {
     reorderMods: (gameId, characterFolder, folders) =>
       invoke<ToggleResult>('reorder_mods', { gameId, characterFolder, folders }),
     launchGame: (gameId) => invoke<SimpleResult>('launch_game', { gameId }),
-    launchLoader: (gameId) => invoke<SimpleResult>('launch_loader', { gameId }),
+    launchLoader: (gameId, mode) =>
+      invoke<SimpleResult>('launch_loader', { gameId, mode: mode ?? null }),
     getOverlayHotkey: () => invoke<string>('get_overlay_hotkey'),
     setOverlayHotkey: (hotkey) => invoke('set_overlay_hotkey', { hotkey }),
     overlayHide: async () => {
@@ -411,6 +413,14 @@ export function ensureTauriBridge(): void {
         gameId,
         targetLocale
       }),
+    moveMod: (srcGameId, srcCharacterFolder, modFolder, dstGameId, dstCharacterFolder) =>
+      invoke<MoveModResult>('move_mod', {
+        srcGameId,
+        srcCharacterFolder,
+        modFolder,
+        dstGameId,
+        dstCharacterFolder
+      }),
     readModDocFile: (gameId, characterFolder, modFolder, relativePath) =>
       invoke<ModDocReadResult>('read_mod_doc_file', {
         gameId,
@@ -426,6 +436,7 @@ export function ensureTauriBridge(): void {
     importConfigBundle: (filePath, options) =>
       invoke<ImportConfigBundleResult>('import_config_bundle', { filePath, options }),
     reloadF10: () => invoke('reload_f10'),
+    sendAuroraToggleF9: () => invoke<SimpleResult>('send_aurora_toggle_f9'),
     setReloadHotkey: (hotkey) => invoke('set_reload_hotkey', { hotkey }),
     getPendingPresetCount: (gameId) =>
       invoke<number>('get_pending_preset_count', { gameId: gameId ?? null }),

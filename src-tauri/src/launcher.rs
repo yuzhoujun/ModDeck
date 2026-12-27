@@ -143,7 +143,15 @@ fn is_xxmi_launcher_exe(path_str: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// Launches the configured mod loader (`XXMI Launcher.exe --nogui --xxmi <CODE>` or custom exe) or official game launcher.
+fn is_aurora_exe(path_str: &str) -> bool {
+    Path::new(path_str)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(|n| n.eq_ignore_ascii_case("aurora.exe"))
+        .unwrap_or(false)
+}
+
+/// Launches the configured mod loader (`quick` direct launch / `gui` manager UI) or official game launcher.
 pub fn launch_configured(settings: &Settings, game_id: &str, kind: &str) -> SimpleResult {
     let Some(game) = get_game(settings, game_id) else {
         return SimpleResult {
@@ -158,10 +166,14 @@ pub fn launch_configured(settings: &Settings, game_id: &str, kind: &str) -> Simp
         };
     };
 
-    if kind == "loader" {
+    if kind == "loader" || kind == "loader-quick" || kind == "loader-gui" {
+        let is_gui = kind == "loader-gui";
         let active_engine = crate::games::effective_game_engine(&game, Some(gs));
         let custom_loader = gs.loader_path.as_deref().map(str::trim).unwrap_or("");
-        if !custom_loader.is_empty() && !is_xxmi_launcher_exe(custom_loader) {
+        if !custom_loader.is_empty()
+            && !is_xxmi_launcher_exe(custom_loader)
+            && !is_aurora_exe(custom_loader)
+        {
             let p = Path::new(custom_loader);
             if p.is_file() {
                 let cwd = p.parent().unwrap_or_else(|| Path::new("."));
@@ -173,18 +185,31 @@ pub fn launch_configured(settings: &Settings, game_id: &str, kind: &str) -> Simp
         }
 
         if active_engine == crate::models::ENGINE_UE_PAK {
-            let aurora_exe = settings
-                .aurora_root
-                .as_deref()
-                .and_then(crate::detect::resolve_aurora_exe)
+            let aurora_exe = (!custom_loader.is_empty() && is_aurora_exe(custom_loader))
+                .then(|| PathBuf::from(custom_loader))
+                .filter(|p| p.is_file())
+                .or_else(|| {
+                    settings
+                        .aurora_root
+                        .as_deref()
+                        .and_then(crate::detect::resolve_aurora_exe)
+                })
                 .or_else(|| {
                     crate::detect::read_aurora_config()
                         .and_then(|c| c.app_location)
                         .and_then(|p| crate::detect::resolve_aurora_exe(&p))
                 });
             if let Some(exe) = aurora_exe {
+                if let Some(aurora_key) = game.aurora_game_key.as_deref() {
+                    let _ = crate::detect::set_aurora_selected_game(aurora_key);
+                }
+                let args: Vec<String> = if is_gui {
+                    Vec::new()
+                } else {
+                    vec!["--quick-start".to_string()]
+                };
                 let cwd = exe.parent().unwrap_or_else(|| Path::new("."));
-                return match spawn_executable(&exe, &[], cwd) {
+                return match spawn_executable(&exe, &args, cwd) {
                     Ok(()) => SimpleResult { ok: true, error: None },
                     Err(e) => SimpleResult { ok: false, error: Some(e) },
                 };
@@ -227,7 +252,11 @@ pub fn launch_configured(settings: &Settings, game_id: &str, kind: &str) -> Simp
             .next()
             .unwrap_or(&game.loader)
             .to_string();
-        let args = vec!["--nogui".to_string(), "--xxmi".to_string(), loader_code];
+        let args = if is_gui {
+            vec!["--xxmi".to_string(), loader_code]
+        } else {
+            vec!["--nogui".to_string(), "--xxmi".to_string(), loader_code]
+        };
         let cwd = exe.parent().unwrap_or_else(|| Path::new("."));
         return match spawn_executable(&exe, &args, cwd) {
             Ok(()) => SimpleResult { ok: true, error: None },
@@ -351,6 +380,9 @@ fn game_process_names(settings: &Settings, game_id: Option<&str>) -> HashSet<Str
         "starrail.exe",
         "zenlesszonezero.exe",
         "nte.exe",
+        "ht-win64-shipping.exe",
+        "silverpalaceclient-win64-shipping.exe",
+        "silverpalaceclient.exe",
         "genshinimpact.exe",
         "yuanshen.exe",
     ] {

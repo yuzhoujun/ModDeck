@@ -1675,6 +1675,117 @@ pub fn rename_character_in_presets(
     let _ = fs::remove_dir(&old_dir);
 }
 
+/// Moves/merges a single mod's variant presets and matching roster scheme references.
+pub fn move_mod_presets(
+    base_dir: &Path,
+    src_game_id: &str,
+    src_char: &str,
+    dst_game_id: &str,
+    dst_char: &str,
+    src_clean_mod: &str,
+    dst_clean_mod: &str,
+) {
+    if src_game_id == dst_game_id && src_char == dst_char && src_clean_mod == dst_clean_mod {
+        return;
+    }
+
+    // 1. Move/merge per-mod preset JSON file
+    let src_file = mod_preset_file_path(base_dir, src_game_id, src_char, src_clean_mod);
+    if src_file.is_file() {
+        let dst_file = mod_preset_file_path(base_dir, dst_game_id, dst_char, dst_clean_mod);
+        if let Some(parent) = dst_file.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let mut src_list: Vec<ModVariantPreset> = read_json_file(&src_file).unwrap_or_default();
+        for p in &mut src_list {
+            p.character_folder = dst_char.to_string();
+            p.mod_name = dst_clean_mod.to_string();
+        }
+        if dst_file.is_file() {
+            let mut dst_list: Vec<ModVariantPreset> = read_json_file(&dst_file).unwrap_or_default();
+            let mut seen_ids: HashSet<String> = dst_list.iter().map(|p| p.id.clone()).collect();
+            for p in src_list {
+                if seen_ids.insert(p.id.clone()) {
+                    dst_list.push(p);
+                }
+            }
+            let _ = write_json_atomic(&dst_file, &dst_list);
+        } else {
+            let _ = write_json_atomic(&dst_file, &src_list);
+        }
+        let _ = fs::remove_file(&src_file);
+        if let Some(parent) = src_file.parent() {
+            let _ = fs::remove_dir(parent);
+        }
+    }
+
+    // 2. Migrate matching roster scheme assignments within the same game
+    if src_game_id == dst_game_id && src_char != dst_char {
+        let mut roster_list = load_game_roster_presets(base_dir, src_game_id);
+        let mut changed = false;
+        let target_lower = src_clean_mod.to_ascii_lowercase();
+        for preset in &mut roster_list {
+            let mut moved_items = Vec::new();
+            let mut remove_old_key = false;
+            if let Some(old_assign) = preset.assignments.get_mut(src_char) {
+                let items = get_assignment_mod_items(old_assign);
+                let mut remain = Vec::new();
+                for it in items {
+                    if it.mod_name.to_ascii_lowercase() == target_lower {
+                        let mut renamed = it;
+                        renamed.mod_name = dst_clean_mod.to_string();
+                        moved_items.push(renamed);
+                    } else {
+                        remain.push(it);
+                    }
+                }
+                if !moved_items.is_empty() {
+                    changed = true;
+                    if remain.is_empty() {
+                        remove_old_key = true;
+                    } else {
+                        old_assign.mods = Some(remain.clone());
+                        if old_assign
+                            .mod_name
+                            .as_deref()
+                            .map(|m| m.to_ascii_lowercase() == target_lower)
+                            .unwrap_or(false)
+                        {
+                            old_assign.mod_name = Some(remain[0].mod_name.clone());
+                        }
+                    }
+                }
+            }
+            if remove_old_key {
+                preset.assignments.remove(src_char);
+            }
+            if !moved_items.is_empty() {
+                let dest = preset.assignments.entry(dst_char.to_string()).or_insert_with(|| {
+                    CharacterModAssignment {
+                        mod_name: None,
+                        preset_id: None,
+                        mods: Some(Vec::new()),
+                    }
+                });
+                let mut merged = get_assignment_mod_items(dest);
+                let mut seen: HashSet<String> = merged
+                    .iter()
+                    .map(|m| m.mod_name.to_ascii_lowercase())
+                    .collect();
+                for it in moved_items {
+                    if seen.insert(it.mod_name.to_ascii_lowercase()) {
+                        merged.push(it);
+                    }
+                }
+                dest.mods = Some(merged);
+            }
+        }
+        if changed {
+            let _ = save_game_roster_presets(base_dir, src_game_id, &roster_list);
+        }
+    }
+}
+
 pub(crate) fn get_assignment_mod_items(assignment: &CharacterModAssignment) -> Vec<ModAssignmentItem> {
     if let Some(mods) = &assignment.mods {
         if !mods.is_empty() {

@@ -24,14 +24,19 @@ pub fn builtin_roster() -> &'static RosterCacheFile {
 /// Normalizes a character/folder identifier for fuzzy dictionary matching.
 pub fn normalize_match_text(text: &str) -> String {
     let trimmed = text.trim();
-    let without_disabled = if trimmed.len() >= 9 && trimmed.as_bytes()[..9].eq_ignore_ascii_case(b"disabled_")
+    let without_prefix = if trimmed.len() > 9
+        && trimmed.as_bytes()[..9].eq_ignore_ascii_case(b"au grp - ")
+    {
+        trimmed[9..].trim()
+    } else if trimmed.len() >= 9
+        && trimmed.as_bytes()[..9].eq_ignore_ascii_case(b"disabled_")
     {
         &trimmed[9..]
     } else {
         trimmed
     };
 
-    without_disabled
+    without_prefix
         .chars()
         .filter(|c| {
             !c.is_whitespace()

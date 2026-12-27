@@ -32,6 +32,7 @@ import type {
   ImportRosterResult,
   AutoCategorizeResult,
   NormalizeCharacterFoldersResult,
+  MoveModResult,
   InstallModeInfo,
   ModDetails,
   ModDocReadResult,
@@ -324,7 +325,7 @@ export interface ModDeckApi {
     folders: string[]
   ): Promise<ToggleResult>
   launchGame(gameId: GameId): Promise<SimpleResult>
-  launchLoader(gameId: GameId): Promise<SimpleResult>
+  launchLoader(gameId: GameId, mode?: 'quick' | 'gui'): Promise<SimpleResult>
   getOverlayHotkey(): Promise<string>
   setOverlayHotkey(hotkey: string): Promise<{ ok: boolean; hotkey?: string; error?: string }>
   overlayHide(): Promise<void>
@@ -351,6 +352,13 @@ export interface ModDeckApi {
     gameId: GameId,
     targetLocale: string
   ): Promise<NormalizeCharacterFoldersResult>
+  moveMod(
+    srcGameId: GameId,
+    srcCharacterFolder: string,
+    modFolder: string,
+    dstGameId: GameId,
+    dstCharacterFolder: string
+  ): Promise<MoveModResult>
   readModDocFile(
     gameId: GameId,
     characterFolder: string,
@@ -364,6 +372,7 @@ export interface ModDeckApi {
   inspectConfigBundle(): Promise<ConfigBundleInspection>
   importConfigBundle(filePath: string, options: ImportConfigBundleOptions): Promise<ImportConfigBundleResult>
   reloadF10(): Promise<ToggleResult>
+  sendAuroraToggleF9(): Promise<SimpleResult>
   setReloadHotkey(hotkey: string): Promise<{ ok: boolean; hotkey?: string; error?: string }>
   getPendingPresetCount(gameId?: GameId): Promise<number>
   getRosterStatus(): Promise<RosterSyncStatus>

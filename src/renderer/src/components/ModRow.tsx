@@ -1,4 +1,4 @@
-import type { DragEvent } from 'react'
+import type { DragEvent, MouseEvent } from 'react'
 import type { ModInfo } from '../../../shared/types'
 import { formatDate } from '../utils'
 import { useI18n } from '../i18n'
@@ -11,6 +11,7 @@ export function ModRow({
   onOpen,
   onDelete,
   onSelect,
+  onContextMenu,
   selected = false,
   selectable = false,
   checked = false,
@@ -28,6 +29,7 @@ export function ModRow({
   onOpen: () => void
   onDelete: () => void
   onSelect: () => void
+  onContextMenu?: (event: MouseEvent<HTMLDivElement>) => void
   selected?: boolean
   selectable?: boolean
   checked?: boolean
@@ -47,6 +49,7 @@ export function ModRow({
         dragging ? ' is-dragging' : ''
       }`}
       onClick={onSelect}
+      onContextMenu={onContextMenu}
       draggable={draggable}
       onDragStart={onDragStart}
       onDragOver={onDragOver}

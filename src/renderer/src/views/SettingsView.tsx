@@ -1115,47 +1115,44 @@ export function SettingsView({
 
 
       {tab === 'games' ? (
-        <section className="settings-card">
-          <div className="settings-card-head" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
-            <div className="row" style={{ gap: '12px', alignItems: 'center', minWidth: 0 }}>
-              <div className="settings-card-icon" style={{ background: 'rgba(52, 211, 153, 0.12)', color: '#34d399', borderColor: 'rgba(52, 211, 153, 0.25)' }}>
-                <Icon name="folder" size={18} />
+        <>
+          <section className="settings-card">
+            <div className="settings-card-head" style={{ justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+              <div className="row" style={{ gap: '12px', alignItems: 'center', minWidth: 0 }}>
+                <div className="settings-card-icon" style={{ background: 'rgba(52, 211, 153, 0.12)', color: '#34d399', borderColor: 'rgba(52, 211, 153, 0.25)' }}>
+                  <Icon name="folder" size={18} />
+                </div>
+                <div>
+                  <h3>{t('settings.games.loadersCardTitle')}</h3>
+                </div>
               </div>
-              <div>
-                <h3>{t('settings.games.title')}</h3>
-              </div>
-            </div>
-            <button
-              type="button"
-              className="btn primary small-btn"
-              style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
-              disabled={autoDetecting}
-              onClick={() => void handleAutoDetectPaths()}
-            >
-              <Icon name="refresh" size={14} />
-              {autoDetecting ? t('settings.games.autoDetecting') : t('settings.games.autoDetectAllBtn')}
-            </button>
-          </div>
-
-          <label className="check-row-card" style={{ marginBottom: '14px' }}>
-            <input
-              type="checkbox"
-              checked={draft.onlyShowConfiguredGames ?? false}
-              onChange={async (event) => {
-                const checked = event.target.checked
-                setDraft((prev) => ({ ...prev, onlyShowConfiguredGames: checked }))
-                await persistPatch({ onlyShowConfiguredGames: checked })
-              }}
-            />
-            <div>
-              <div style={{ fontWeight: 600, color: '#f1f5f9' }}>{t('settings.games.onlyShowConfiguredLabel')}</div>
-              <div className="muted small" style={{ marginTop: '2px' }}>
-                {t('settings.games.onlyShowConfiguredDesc')}
+              <div className="row" style={{ gap: '12px', alignItems: 'center', flexShrink: 0 }}>
+                <label className="settings-subtabs-check">
+                  <input
+                    type="checkbox"
+                    checked={draft.onlyShowConfiguredGames ?? false}
+                    onChange={async (event) => {
+                      const checked = event.target.checked
+                      setDraft((prev) => ({ ...prev, onlyShowConfiguredGames: checked }))
+                      await persistPatch({ onlyShowConfiguredGames: checked })
+                    }}
+                  />
+                  <span>{t('settings.games.onlyShowConfiguredLabel')}</span>
+                </label>
+                <button
+                  type="button"
+                  className="btn primary small-btn"
+                  style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+                  disabled={autoDetecting}
+                  onClick={() => void handleAutoDetectPaths()}
+                >
+                  <Icon name="refresh" size={14} />
+                  {autoDetecting ? t('settings.games.autoDetecting') : t('settings.games.autoDetectAllBtn')}
+                </button>
               </div>
             </div>
-          </label>
 
-          <div className="setting-group-box loader-inline-list" style={{ marginBottom: '16px' }}>
+            <div className="setting-group-box loader-inline-list" style={{ marginBottom: 0 }}>
             <div>
               <div className="loader-inline-row">
                 <span className="loader-inline-label">{t('settings.games.xxmiPathShortLabel')}</span>
@@ -1249,43 +1246,72 @@ export function SettingsView({
                 </div>
               ) : null}
             </div>
-          </div>
+            </div>
+          </section>
 
-          <div className="games-group-section">
-            <div className="games-group-header">
-              <button
-                type="button"
-                className="games-group-toggle"
-                onClick={togglePresetGames}
-                aria-expanded={presetGamesOpen}
-              >
-                <Icon name={presetGamesOpen ? 'chevronDown' : 'chevronRight'} size={14} />
-                <span>{t('settings.games.presetGamesTitle')} ({presetGames.length})</span>
-              </button>
+          <section className={`settings-card settings-collapsible-card${presetGamesOpen ? ' is-open' : ' is-collapsed'}`}>
+            <div
+              className="settings-card-head settings-collapsible-head"
+              role="button"
+              tabIndex={0}
+              aria-expanded={presetGamesOpen}
+              onClick={togglePresetGames}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault()
+                  togglePresetGames()
+                }
+              }}
+            >
+              <div className="row" style={{ gap: '12px', alignItems: 'center', minWidth: 0 }}>
+                <span className="settings-collapse-badge">
+                  <Icon name={presetGamesOpen ? 'chevronDown' : 'chevronRight'} size={15} />
+                </span>
+                <h3>
+                  {t('settings.games.presetGamesTitle')}{' '}
+                  <span className="settings-count-pill">({presetGames.length})</span>
+                </h3>
+              </div>
             </div>
             {presetGamesOpen ? (
               <div className="game-settings">
                 {presetGames.map(renderGameCard)}
               </div>
             ) : null}
-          </div>
+          </section>
 
-          <div className="games-group-section">
-            <div className="games-group-header">
-              <button
-                type="button"
-                className="games-group-toggle"
-                onClick={toggleCustomGames}
-                aria-expanded={customGamesOpen}
-              >
-                <Icon name={customGamesOpen ? 'chevronDown' : 'chevronRight'} size={14} />
-                <span>{t('settings.games.customGamesTitle')} ({customGames.length})</span>
-              </button>
+          <section className={`settings-card settings-collapsible-card${customGamesOpen ? ' is-open' : ' is-collapsed'}`}>
+            <div
+              className="settings-card-head settings-collapsible-head"
+              role="button"
+              tabIndex={0}
+              aria-expanded={customGamesOpen}
+              onClick={toggleCustomGames}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' || event.key === ' ') {
+                  event.preventDefault()
+                  toggleCustomGames()
+                }
+              }}
+            >
+              <div className="row" style={{ gap: '12px', alignItems: 'center', minWidth: 0 }}>
+                <span className="settings-collapse-badge">
+                  <Icon name={customGamesOpen ? 'chevronDown' : 'chevronRight'} size={15} />
+                </span>
+                <h3>
+                  {t('settings.games.customGamesTitle')}{' '}
+                  <span className="settings-count-pill">({customGames.length})</span>
+                </h3>
+              </div>
               {onAddCustomGame ? (
                 <button
                   type="button"
                   className="btn ghost small-btn"
-                  onClick={onAddCustomGame}
+                  style={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    onAddCustomGame()
+                  }}
                 >
                   <Icon name="plus" size={14} />
                   {t('settings.games.addGameBtn')}
@@ -1303,8 +1329,8 @@ export function SettingsView({
                 </div>
               )
             ) : null}
-          </div>
-        </section>
+          </section>
+        </>
       ) : null}
 
       {tab === 'engines' ? (
@@ -1397,6 +1423,10 @@ export function SettingsView({
                 )
                 const configured = env?.status === 'ok' && Boolean(env.root)
                 const csnAddon = env?.auroraAddons?.find((a) => a.key === 'csn_rem')
+                const uidAddon = env?.auroraAddons?.find((a) => a.key === 'uid_rem')
+                const missingRecommendedAddon = Boolean(
+                  (csnAddon && !csnAddon.enabled) || (uidAddon && !uidAddon.enabled)
+                )
                 return (
                   <div className={`env-game-card${configured ? '' : ' pending'}`} key={`${game.id}-ue`}>
                     <div className="env-game-head">
@@ -1444,10 +1474,14 @@ export function SettingsView({
                             </div>
                           </div>
                         ) : null}
-                        {csnAddon && !csnAddon.enabled ? (
+                        {missingRecommendedAddon ? (
                           <div className="env-extra-warn small">
                             <Icon name="info" size={13} />
-                            <span>{t('settings.engines.addonCensorshipWarn')}</span>
+                            <span>
+                              {csnAddon && !csnAddon.enabled
+                                ? t('settings.engines.addonCensorshipWarn')
+                                : t('settings.engines.addonRecommendWarn')}
+                            </span>
                           </div>
                         ) : null}
                         {(env?.conflictingWin64Files?.length ?? 0) > 0 ? (
@@ -1458,6 +1492,24 @@ export function SettingsView({
                                 files: env!.conflictingWin64Files!.join(', ')
                               })}
                             </span>
+                          </div>
+                        ) : null}
+                        {detectedAuroraExe ? (
+                          <div className="row" style={{ justifyContent: 'flex-end', marginTop: '4px' }}>
+                            <button
+                              type="button"
+                              className="btn ghost tiny-btn"
+                              onClick={() => {
+                                void window.moddeck.launchLoader(game.id, 'gui').then((res) => {
+                                  if (!res.ok) {
+                                    onNotify(res.error || t('common.operationFailed'), 'err')
+                                  }
+                                })
+                              }}
+                            >
+                              <Icon name="external" size={12} />
+                              {t('settings.engines.openAuroraBtn')}
+                            </button>
                           </div>
                         ) : null}
                       </>

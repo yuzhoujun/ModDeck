@@ -9,13 +9,17 @@ import type {
   RosterPreset,
   UiSettings
 } from '../../shared/types'
-import { isUtilityCategory } from '../../shared/types'
+import { getEffectiveGameEngine, isUtilityCategory } from '../../shared/types'
 import { Icon } from './components/Icon'
 import { ScrollTitle } from './components/ScrollTitle'
 import { errorMessage } from './utils'
 import { useI18n, getLocaleCharacterName, getLocaleGameName } from './i18n'
 
 type CharacterFilter = UiSettings['characterFilter']
+
+// UE Pak / Aurora overlay detail side window now displays offline-extracted Blueprint hotkeys
+// (click-to-send), mod.json metadata, and bundled readme/doc previews (no XXMI presets or mod.ini).
+const ENABLE_UE_OVERLAY_DETAIL_WINDOW = true
 
 export function OverlayApp() {
   const { t, effectiveLocale } = useI18n()
@@ -29,6 +33,8 @@ export function OverlayApp() {
   const [pinned, setPinned] = useState(true)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [rosterPresets, setRosterPresets] = useState<RosterPreset[]>([])
   const [showPresetDrawer, setShowPresetDrawer] = useState(false)
   const [activePresetId, setActivePresetId] = useState<string | null>(null)
@@ -43,8 +49,20 @@ export function OverlayApp() {
   useEffect(() => {
     return () => {
       if (benchmarkTimerRef.current) clearInterval(benchmarkTimerRef.current)
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current)
     }
   }, [])
+
+  const isUePak = snapshot
+    ? getEffectiveGameEngine(snapshot.game, snapshot.settings) === 'ue-pak'
+    : false
+  const isAuroraGame = isUePak && Boolean(snapshot?.game.auroraGameKey)
+
+  function showNotice(text: string) {
+    setNotice(text)
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current)
+    noticeTimerRef.current = setTimeout(() => setNotice(null), 2600)
+  }
 
 
   useEffect(() => {
@@ -222,6 +240,13 @@ export function OverlayApp() {
           const list = await window.moddeck.getMods(snapshot.game.id, selected)
           setMods(list)
         }
+        if (res.requiresRestart || isUePak) {
+          showNotice(
+            isAuroraGame
+              ? t('engine.auroraReloadToast')
+              : t('engine.restartRequiredToast')
+          )
+        }
       } else {
         setError(res.error || t('preset.presetSwitchFailed'))
       }
@@ -273,7 +298,11 @@ export function OverlayApp() {
     setMods((list) =>
       list.map((item) =>
         item.folderName === original
-          ? { ...item, enabled: enable, folderName: enable ? item.name : `DISABLED_${item.name}` }
+          ? {
+              ...item,
+              enabled: enable,
+              folderName: isUePak ? item.folderName : enable ? item.name : `DISABLED_${item.name}`
+            }
           : item
       )
     )
@@ -290,6 +319,13 @@ export function OverlayApp() {
         setMods(await window.moddeck.getMods(snapshot.game.id, selected))
       }
       if (result.ok) {
+        if (result.requiresRestart || isUePak) {
+          showNotice(
+            isAuroraGame
+              ? t('engine.auroraReloadToast')
+              : t('engine.restartRequiredToast')
+          )
+        }
         const count = await window.moddeck.getPendingPresetCount(snapshot.game.id).catch(() => 0)
         setPendingCount(count)
         const entry: RecentMod = {
@@ -328,6 +364,7 @@ export function OverlayApp() {
       setError(t('overlay.modNotInFolder'))
       return
     }
+    if (isUePak && !ENABLE_UE_OVERLAY_DETAIL_WINDOW) return
     void window.moddeck.showOverlayDetail({
       gameId: snapshot.game.id,
       characterFolder: item.characterFolder,
@@ -363,6 +400,9 @@ export function OverlayApp() {
         setSelected(first.folder)
         setMods(await window.moddeck.getMods(gameId, first.folder))
       }
+      if (getEffectiveGameEngine(next.game, next.settings) === 'ue-pak' && !ENABLE_UE_OVERLAY_DETAIL_WINDOW) {
+        void window.moddeck.hideOverlayDetail()
+      }
       window.moddeck.getPendingPresetCount(gameId).then(setPendingCount).catch(() => undefined)
     } catch (err) {
       setError(errorMessage(err))
@@ -390,6 +430,20 @@ export function OverlayApp() {
     }
   }
 
+  const visibleGames = useMemo(() => {
+    const games = boot?.games ?? []
+    const hidden = boot?.settings.hiddenGameIds ?? []
+    const onlyConfigured = boot?.settings.onlyShowConfiguredGames ?? false
+    return games.filter((game) => {
+      if (snapshot?.game.id === game.id) return true
+      if (hidden.includes(game.id)) return false
+      if (onlyConfigured) {
+        return Boolean(boot?.settings.games[game.id]?.modsPath?.trim())
+      }
+      return true
+    })
+  }, [boot, snapshot?.game.id])
+
   return (
     <div className="overlay-app">
       <header className="overlay-head">
@@ -404,7 +458,7 @@ export function OverlayApp() {
               title={t('overlay.switchGameTitle')}
             >
               {!snapshot ? <option value="">{t('overlay.noGameConfigured')}</option> : null}
-              {boot?.games.map((game) => (
+              {visibleGames.map((game) => (
                 <option key={game.id} value={game.id}>
                   {getLocaleGameName(game, effectiveLocale)} · {game.loader}
                 </option>
@@ -521,6 +575,7 @@ export function OverlayApp() {
               key={mod.folderName}
               onClick={() => {
                 if (!snapshot || !selected) return
+                if (isUePak && !ENABLE_UE_OVERLAY_DETAIL_WINDOW) return
                 void window.moddeck.showOverlayDetail({
                   gameId: snapshot.game.id,
                   characterFolder: selected,
@@ -683,6 +738,7 @@ export function OverlayApp() {
         </div>
       ) : null}
       <footer className="overlay-foot">
+        {notice ? <div className="overlay-cold-badge" style={{ marginBottom: 4, width: '100%', textAlign: 'center' }}>{notice}</div> : null}
         <div className="overlay-foot-actions">
           <button
             className={`btn ghost small-btn${showPresetDrawer ? ' active' : ''}`}
@@ -697,35 +753,78 @@ export function OverlayApp() {
           >
             {t('overlay.schemesBtn', { count: rosterPresets.length })}
           </button>
-          <button
-            className={`btn ghost small-btn${showBenchmark ? ' active' : ''}`}
-            onClick={() => {
-              setShowBenchmark(!showBenchmark)
-              setBenchmarkStatus('idle')
-              setBenchmarkElapsed(0)
-              setShowPresetDrawer(false)
-            }}
-            title={t('overlay.benchmarkOverlayTooltip')}
-          >
-            {t('overlay.benchmarkBtn')}
-          </button>
-          <button
-            className={`btn ghost small-btn${pendingCount > 0 ? ' btn-pending-pulse' : ''}`}
-            onClick={() => {
-              void (async () => {
-                const result = await window.moddeck.reloadF10()
-                if (!result.ok) {
-                  setError(result.error || t('overlay.reloadFailed'))
-                } else {
-                  const count = await window.moddeck.getPendingPresetCount(snapshot?.game.id).catch(() => 0)
-                  setPendingCount(count)
-                }
-              })()
-            }}
-            title={pendingCount > 0 ? t('overlay.pendingCountHint', { count: pendingCount }) : t('overlay.reloadWithF10Tooltip', { hotkey: boot?.settings.ui.reloadHotkey || 'F10' })}
-          >
-            {pendingCount > 0 ? t('overlay.applyNowBtn', { count: pendingCount }) : t('overlay.reloadBtn', { hotkey: boot?.settings.ui.reloadHotkey || 'F10' })}
-          </button>
+          {isUePak && !isAuroraGame ? (
+            <span className="overlay-cold-badge" title={t('engine.restartRequiredToast')}>
+              {t('overlay.ueRestartHint')}
+            </span>
+          ) : isAuroraGame ? (
+            <>
+              <button
+                className="btn ghost small-btn"
+                onClick={() => {
+                  void (async () => {
+                    const result = await window.moddeck.sendAuroraToggleF9()
+                    if (!result.ok) {
+                      setError(result.error || t('overlay.auroraToggleFailed'))
+                    } else {
+                      showNotice(t('overlay.auroraToggleSent'))
+                    }
+                  })()
+                }}
+                title={t('overlay.auroraToggleTooltip')}
+              >
+                {t('overlay.auroraToggleBtn')}
+              </button>
+              <button
+                className="btn ghost small-btn"
+                onClick={() => {
+                  void (async () => {
+                    const result = await window.moddeck.reloadF10()
+                    if (!result.ok) {
+                      setError(result.error || t('overlay.reloadFailed'))
+                    } else {
+                      showNotice(t('overlay.auroraReloadSent'))
+                    }
+                  })()
+                }}
+                title={t('overlay.auroraReloadTooltip')}
+              >
+                {t('overlay.auroraReloadBtn')}
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                className={`btn ghost small-btn${showBenchmark ? ' active' : ''}`}
+                onClick={() => {
+                  setShowBenchmark(!showBenchmark)
+                  setBenchmarkStatus('idle')
+                  setBenchmarkElapsed(0)
+                  setShowPresetDrawer(false)
+                }}
+                title={t('overlay.benchmarkOverlayTooltip')}
+              >
+                {t('overlay.benchmarkBtn')}
+              </button>
+              <button
+                className={`btn ghost small-btn${pendingCount > 0 ? ' btn-pending-pulse' : ''}`}
+                onClick={() => {
+                  void (async () => {
+                    const result = await window.moddeck.reloadF10()
+                    if (!result.ok) {
+                      setError(result.error || t('overlay.reloadFailed'))
+                    } else {
+                      const count = await window.moddeck.getPendingPresetCount(snapshot?.game.id).catch(() => 0)
+                      setPendingCount(count)
+                    }
+                  })()
+                }}
+                title={pendingCount > 0 ? t('overlay.pendingCountHint', { count: pendingCount }) : t('overlay.reloadWithF10Tooltip', { hotkey: boot?.settings.ui.reloadHotkey || 'F10' })}
+              >
+                {pendingCount > 0 ? t('overlay.applyNowBtn', { count: pendingCount }) : t('overlay.reloadBtn', { hotkey: boot?.settings.ui.reloadHotkey || 'F10' })}
+              </button>
+            </>
+          )}
           <button
             className="btn ghost small-btn"
             onClick={() => window.moddeck.overlayOpenManager()}

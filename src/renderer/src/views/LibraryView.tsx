@@ -10,6 +10,7 @@ import { getEffectiveGameEngine, getEffectiveLoaderLabel, isUtilityCategory } fr
 import { CharacterCard } from '../components/CharacterCard'
 import { Icon } from '../components/Icon'
 import { ImportDropdown } from '../components/ImportDropdown'
+import { LaunchDropdown } from '../components/LaunchDropdown'
 import { Modal } from '../components/Modal'
 import { useI18n, getLocaleCharacterName, getLocaleGameName, getLocaleGameShortName } from '../i18n'
 
@@ -61,7 +62,7 @@ export function LibraryView({
   onRefresh: () => void
   onOpenSettings: (tab?: 'general' | 'games' | 'engines' | 'import' | 'storage' | 'about') => void
   onLaunchGame: () => void
-  onLaunchLoader: () => void
+  onLaunchLoader: (mode?: 'quick' | 'gui') => void
   onReorderCharacters: (folders: string[]) => void
   onAdd: () => void
   onOpenRosterPresets?: () => void
@@ -81,6 +82,14 @@ export function LibraryView({
   const [showNormalizeModal, setShowNormalizeModal] = useState(false)
   const [normalizing, setNormalizing] = useState(false)
 
+  const engine = getEffectiveGameEngine(game, snapshot.settings)
+  const isAuroraGame = engine === 'ue-pak' && Boolean(game.auroraGameKey)
+  const canLaunchGame = Boolean(snapshot.settings.gamePath)
+  const canLaunchLoader =
+    Boolean(snapshot.settings.loaderPath) ||
+    (isAuroraGame && Boolean(auroraRoot?.trim()))
+  const loaderLabel = getEffectiveLoaderLabel(game, engine)
+
   const folderNormPlan = useMemo(() => {
     const isZh = effectiveLocale === 'zh-CN'
     const allFolders = snapshot.characters
@@ -89,7 +98,17 @@ export function LibraryView({
     const items: Array<{ from: string; to: string; willMerge: boolean }> = []
     for (const c of snapshot.characters) {
       if (c.isVirtual || c.folder === '_uncategorized') continue
-      const target = (isZh ? c.canonicalZhName : c.canonicalEnName)?.trim()
+      const baseTarget = (isZh ? c.canonicalZhName : c.canonicalEnName)?.trim()
+      let target = baseTarget
+      if (isAuroraGame) {
+        if (baseTarget) {
+          target = `AU GRP - ${baseTarget.replace(/^AU GRP - /i, '').trim()}`
+        } else if (!c.folder.startsWith('AU GRP - ')) {
+          target = `AU GRP - ${c.folder}`
+        } else {
+          target = ''
+        }
+      }
       if (!target || target === c.folder) continue
       const willMerge =
         c.folder.toLowerCase() !== target.toLowerCase() &&
@@ -99,7 +118,7 @@ export function LibraryView({
       items.push({ from: c.folder, to: target, willMerge })
     }
     return items
-  }, [effectiveLocale, snapshot.characters])
+  }, [effectiveLocale, isAuroraGame, snapshot.characters])
 
   const { charCount, utilCount } = useMemo(() => {
     let chars = 0
@@ -162,14 +181,6 @@ export function LibraryView({
     setDragFolder(null)
   }
 
-  const engine = getEffectiveGameEngine(game, snapshot.settings)
-  const canLaunchGame = Boolean(snapshot.settings.gamePath)
-  const canLaunchLoader =
-    Boolean(snapshot.settings.loaderPath) ||
-    (engine === 'ue-pak' && Boolean(game.auroraGameKey) && Boolean(auroraRoot?.trim()))
-  const loaderLabel = getEffectiveLoaderLabel(game, engine)
-  const isUePak = engine === 'ue-pak'
-
   return (
     <div className="view">
       <header className="view-head">
@@ -198,39 +209,34 @@ export function LibraryView({
             <Icon name="external" size={16} />
             {t('library.launchGame')}
           </button>
-          <button
-            className="btn ghost"
-            onClick={onLaunchLoader}
+          <LaunchDropdown
+            loaderLabel={loaderLabel}
             disabled={!canLaunchLoader}
-            title={canLaunchLoader ? t('library.launchLoader', { loader: loaderLabel }) : t('library.launchLoaderHint')}
-          >
-            <Icon name="external" size={16} />
-            {t('library.launchLoader', { loader: loaderLabel })}
-          </button>
+            isAurora={isAuroraGame}
+            onLaunch={(mode) => onLaunchLoader(mode)}
+          />
           <button className="btn ghost" onClick={onRefresh} title={t('library.refreshTooltip')}>
             <Icon name="refresh" size={16} />
             {t('common.refresh')}
           </button>
-          {!isUePak ? (
-            <button
-              className={`btn ghost${globalConflictSeverity ? ` has-conflict-${globalConflictSeverity}` : ''}`}
-              onClick={() => onOpenConflictAudit?.()}
-              disabled={!snapshot.modsPathExists}
-              title={t('audit.toolbarTooltip')}
-            >
-              {globalConflictSeverity ? (
-                <span className={`conflict-dot inline sev-${globalConflictSeverity}`} />
-              ) : (
-                <Icon name="info" size={16} />
-              )}
-              {t('audit.toolbarBtn')}
-              {activeConflictCount > 0 ? (
-                <span className={`conflict-count-pill sev-${globalConflictSeverity || 'warning'}`}>
-                  {activeConflictCount}
-                </span>
-              ) : null}
-            </button>
-          ) : null}
+          <button
+            className={`btn ghost${globalConflictSeverity ? ` has-conflict-${globalConflictSeverity}` : ''}`}
+            onClick={() => onOpenConflictAudit?.()}
+            disabled={!snapshot.modsPathExists}
+            title={t('audit.toolbarTooltip')}
+          >
+            {globalConflictSeverity ? (
+              <span className={`conflict-dot inline sev-${globalConflictSeverity}`} />
+            ) : (
+              <Icon name="info" size={16} />
+            )}
+            {t('audit.toolbarBtn')}
+            {activeConflictCount > 0 ? (
+              <span className={`conflict-count-pill sev-${globalConflictSeverity || 'warning'}`}>
+                {activeConflictCount}
+              </span>
+            ) : null}
+          </button>
           <button className="btn ghost" onClick={onOpenRosterPresets} title={t('library.rosterPresetsTooltip')}>
             <Icon name="box" size={16} />
             {t('library.rosterPresets')}
@@ -450,7 +456,9 @@ export function LibraryView({
           }
         >
           <p className="muted small" style={{ marginTop: 0 }}>
-            {t('library.normalizeModalDesc')}
+            {isAuroraGame
+              ? t('library.normalizeModalDescAurora')
+              : t('library.normalizeModalDesc')}
           </p>
           <div className="norm-folder-list">
             {folderNormPlan.map((item) => (

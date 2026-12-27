@@ -3,7 +3,7 @@ import type { CharacterKind, CreateCharacterInput, GameDef } from '../../../shar
 import { CoverCropper } from './CoverCropper'
 import { Icon } from './Icon'
 import { Modal } from './Modal'
-import { useI18n, getLocaleGameName } from '../i18n'
+import { useI18n, getLocaleGameName, stripAuroraGroupPrefix } from '../i18n'
 
 function folderFromName(value: string): string {
   return value
@@ -76,7 +76,14 @@ export function CreateCharacterModal({
       return
     }
     if (
-      existingFolders.some((item) => item.toLowerCase() === finalFolder.toLowerCase())
+      existingFolders.some((item) => {
+        const lowerFinal = finalFolder.toLowerCase()
+        const lowerBareFinal = stripAuroraGroupPrefix(finalFolder).toLowerCase()
+        return (
+          item.toLowerCase() === lowerFinal ||
+          stripAuroraGroupPrefix(item).toLowerCase() === lowerBareFinal
+        )
+      })
     ) {
       setError(t('character.errFolderExists'))
       return

@@ -33,7 +33,7 @@ use models::{
     ImportConfigBundleOptions, ImportConfigBundleResult, ImportParseRequest, ImportParseResult,
     ImportPresetsResult, ImportRequest, ImportResult, ImportRosterResult, InstallModeInfo,
     MetadataStore, ModDetails, ModDocReadResult, ModInfo, ModStaticAnalysis, ModVariantPreset,
-    NormalizeCharacterFoldersResult, OnlyConfiguredResult,
+    MoveModResult, NormalizeCharacterFoldersResult, OnlyConfiguredResult,
     PruneBackupsResult, RosterPreset, RosterSchemeImportInspection, RosterSyncResult,
     RosterSyncStatus, SaveModPresetOptions, SaveModPresetResult, SaveRosterPresetInput, Settings,
     SimpleResult, StateChangedEvent, StorageOverview, SyncAutoSaveIntervalResult, ToggleResult,
@@ -1195,7 +1195,9 @@ fn resolve_mod_ini_file_path(
     }
 
     let mods_canon = fs::canonicalize(mods_path).map_err(|e| format!("Invalid mods root: {e}"))?;
-    let char_dir = if character_folder.trim().is_empty() {
+    let char_dir = if character_folder.trim().is_empty()
+        || character_folder == models::VIRTUAL_UNCATEGORIZED_FOLDER
+    {
         mods_canon.clone()
     } else {
         resolve_character_dir(&mods_canon, character_folder)?
@@ -1510,15 +1512,49 @@ async fn send_mod_hotkey(state: State<'_, AppState>, key: String) -> Result<Simp
 }
 
 #[tauri::command]
+async fn send_aurora_toggle_f9(state: State<'_, AppState>) -> Result<SimpleResult, String> {
+    let hints = {
+        let guard = state.0.lock().expect("state lock");
+        active_exe_hints(&guard.settings)
+    };
+    Ok(tauri::async_runtime::spawn_blocking(move || {
+        match input::send_hotkey("F9", &hints) {
+            Ok(()) => SimpleResult {
+                ok: true,
+                error: None,
+            },
+            Err(e) => SimpleResult {
+                ok: false,
+                error: Some(e),
+            },
+        }
+    })
+    .await
+    .unwrap_or_else(|e| SimpleResult {
+        ok: false,
+        error: Some(e.to_string()),
+    }))
+}
+
+#[tauri::command]
 fn launch_game(state: State<'_, AppState>, game_id: String) -> SimpleResult {
     let settings = state.0.lock().expect("state lock").settings.clone();
     launcher::launch_configured(&settings, &game_id, "game")
 }
 
 #[tauri::command]
-fn launch_loader(state: State<'_, AppState>, game_id: String) -> SimpleResult {
+fn launch_loader(
+    state: State<'_, AppState>,
+    game_id: String,
+    mode: Option<String>,
+) -> SimpleResult {
     let settings = state.0.lock().expect("state lock").settings.clone();
-    launcher::launch_configured(&settings, &game_id, "loader")
+    let kind = if mode.as_deref() == Some("gui") {
+        "loader-gui"
+    } else {
+        "loader-quick"
+    };
+    launcher::launch_configured(&settings, &game_id, kind)
 }
 
 #[tauri::command]
@@ -2853,6 +2889,39 @@ fn normalize_character_folders(
 }
 
 #[tauri::command]
+fn move_mod(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    src_game_id: String,
+    src_character_folder: String,
+    mod_folder: String,
+    dst_game_id: String,
+    dst_character_folder: String,
+) -> MoveModResult {
+    mark_internal_fs_mutation();
+    let mut guard = state.0.lock().expect("state lock");
+    let base_dir = guard.base_dir.clone();
+    let res = library::move_mod_to_destination(
+        &base_dir,
+        &mut guard.settings,
+        &src_game_id,
+        &src_character_folder,
+        &mod_folder,
+        &dst_game_id,
+        &dst_character_folder,
+    );
+    drop(guard);
+    mark_internal_fs_mutation();
+    if res.ok {
+        emit_state_changed(&app, Some(&src_game_id), None);
+        if dst_game_id != src_game_id {
+            emit_state_changed(&app, Some(&dst_game_id), None);
+        }
+    }
+    res
+}
+
+#[tauri::command]
 fn read_mod_doc_file(
     state: State<'_, AppState>,
     game_id: String,
@@ -3247,19 +3316,13 @@ fn audit_game_conflicts(state: State<'_, AppState>, game_id: String) -> GameConf
         .map(|g| games::effective_game_engine(&g, settings.games.get(&game_id)))
         .unwrap_or(models::ENGINE_XXMI);
     if engine == models::ENGINE_UE_PAK {
-        return GameConflictAuditReport {
-            game_id,
-            mods_path,
-            scanned_at: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_secs())
-                .unwrap_or(0),
-            scanned_mods: 0,
-            scanned_ini_files: 0,
-            environment: env,
-            items: Vec::new(),
-            summary: models::ConflictAuditSummary::default(),
-        };
+        return ue_pak::audit_ue_pak_conflicts(
+            &game_id,
+            Path::new(&mods_path),
+            &settings.ui.ignored_mod_dirs,
+            env,
+            is_en,
+        );
     }
     ini_analysis::audit_game_mods_conflicts(
         &game_id,
@@ -4376,11 +4439,27 @@ fn create_character(
         return Err("Mods path not configured".to_string());
     }
 
+    let mut effective_input = input.clone();
+    if let Some(game_def) = get_game(&guard.settings, &game_id) {
+        if ue_pak::uses_aurora_groups(&game_def, guard.settings.games.get(&game_id)) {
+            let bare = ue_pak::strip_aurora_group_prefix(input.folder.trim()).trim();
+            effective_input.folder = ue_pak::format_aurora_group_folder(bare);
+            if effective_input
+                .display_name
+                .as_deref()
+                .map(|s| s.trim().is_empty())
+                .unwrap_or(true)
+            {
+                effective_input.display_name = Some(bare.to_string());
+            }
+        }
+    }
+
     let created_folder = create_character_dir(
         Path::new(&mods_path_str),
         &mut guard.metadata,
         &game_id,
-        &input,
+        &effective_input,
     )?;
     save_metadata(&guard.base_dir, &guard.metadata)?;
     let snapshot = snapshot_for_game(&guard, &game_id)?;
@@ -5036,6 +5115,7 @@ pub fn run() {
             reload_f10,
             set_reload_hotkey,
             send_mod_hotkey,
+            send_aurora_toggle_f9,
             launch_game,
             launch_loader,
             toggle_overlay,
@@ -5083,6 +5163,7 @@ pub fn run() {
             prune_mod_backups,
             auto_categorize_ue_mods,
             normalize_character_folders,
+            move_mod,
             read_mod_doc_file,
             export_config_bundle,
             inspect_config_bundle,

@@ -36,6 +36,7 @@ export function ModDetailsPanel({
   onClose,
   onToggle,
   onOpen,
+  onMove,
   onDelete,
   onSetPreview,
   onNotify,
@@ -50,6 +51,7 @@ export function ModDetailsPanel({
   onClose: () => void
   onToggle: () => void
   onOpen: () => void
+  onMove?: () => void
   onDelete: () => void
   onSetPreview?: (sourcePath?: string) => Promise<void> | void
   onNotify?: (text: string, kind?: 'ok' | 'err' | 'info') => void
@@ -539,7 +541,9 @@ export function ModDetailsPanel({
               {details.enabled ? t('mod.enabled') : t('mod.disabled')}
             </span>
             {isUePak ? (
-              <span className="chip">{t('engine.restartRequired')}</span>
+              <span className="chip" title={t('engine.auroraReloadToast')}>
+                {t('engine.auroraReloadChip')}
+              </span>
             ) : null}
           </div>
 
@@ -567,36 +571,99 @@ export function ModDetailsPanel({
               {details.modMeta ? (
                 <div className="detail-section">
                   <div className="detail-section-title">{t('mod.modMetaTitle')}</div>
-                  <div className="stack" style={{ gap: '6px', fontSize: '12.5px' }}>
+                  <div className="detail-meta-list">
                     {details.modMeta.author ? (
-                      <div className="row" style={{ justifyContent: 'space-between', gap: '8px' }}>
+                      <div className="detail-meta-row">
                         <span className="muted">{t('mod.metaAuthor')}</span>
-                        <span>{details.modMeta.author}</span>
+                        <span className="detail-meta-value">{details.modMeta.author}</span>
                       </div>
                     ) : null}
                     {details.modMeta.version ? (
-                      <div className="row" style={{ justifyContent: 'space-between', gap: '8px' }}>
+                      <div className="detail-meta-row">
                         <span className="muted">{t('mod.metaVersion')}</span>
-                        <code>{details.modMeta.version}</code>
+                        <code className="detail-meta-value">{details.modMeta.version}</code>
                       </div>
                     ) : null}
                     {details.modMeta.supportLink ? (
-                      <div className="row" style={{ justifyContent: 'space-between', gap: '8px' }}>
+                      <div className="detail-meta-row">
                         <span className="muted">{t('mod.metaSupportLink')}</span>
                         <button
                           type="button"
-                          className="loader-get-link"
-                          style={{ background: 'none', border: 0, padding: 0, cursor: 'pointer', maxWidth: '180px', overflow: 'hidden', textOverflow: 'ellipsis' }}
+                          className="loader-get-link detail-meta-link"
                           title={details.modMeta.supportLink}
                           onClick={() => void window.moddeck.openExternalUrl(details.modMeta!.supportLink!)}
                         >
-                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          <span className="detail-meta-link-text">
                             {details.modMeta.supportLink}
                           </span>
                           <Icon name="external" size={11} />
                         </button>
                       </div>
                     ) : null}
+                  </div>
+                </div>
+              ) : null}
+
+              {details.hotkeys.length > 0 ? (
+                <div className="detail-section">
+                  <div className="detail-section-title">{t('mod.hotkeys')}</div>
+                  <div className="detail-hotkeys">
+                    {details.hotkeys.slice(0, 100).map((hotkey, index) => {
+                      const badge =
+                        hotkey.hintKind === 'mouse'
+                          ? t('mod.hotkeyMouseBadge')
+                          : hotkey.hintKind
+                            ? t('mod.hotkeyHoldBadge')
+                            : null
+                      const tip =
+                        hotkey.hintKind === 'modifier-hold'
+                          ? `${hotkey.section} · ${t('mod.hotkeyModifierHoldTip')}`
+                          : `${hotkey.section}${hotkey.sourceFile ? ` (${hotkey.sourceFile})` : ''}`
+                      const isIniSource = Boolean(
+                        hotkey.sourceFile?.toLowerCase().endsWith('.ini')
+                      )
+                      return (
+                        <div key={`${hotkey.section}-${hotkey.key}-${index}`} className="detail-hotkey-row">
+                          <div className="detail-hotkey-main" title={tip}>
+                            <div className="detail-hotkey-left">
+                              <code>{hotkey.key}</code>
+                              {badge ? <em className="hotkey-hint-badge">{badge}</em> : null}
+                            </div>
+                            <span className="muted detail-hotkey-section">{hotkey.section}</span>
+                          </div>
+                          {hotkey.sourceFile ? (
+                            <button
+                              type="button"
+                              className="detail-hotkey-action"
+                              title={
+                                isIniSource
+                                  ? `${t('audit.openIniFile')}: ${hotkey.sourceFile}${hotkey.line ? `:${hotkey.line}` : ''}`
+                                  : `${t('mod.openHotkeyFolder')}: ${hotkey.sourceFile}`
+                              }
+                              onClick={() => {
+                                if (isIniSource) {
+                                  void window.moddeck
+                                    .openModIniFile(
+                                      gameId,
+                                      details.characterFolder,
+                                      details.folderName,
+                                      hotkey.sourceFile!
+                                    )
+                                    .then((res) => {
+                                      if (!res.ok) onNotify?.(res.error || t('common.operationFailed'), 'err')
+                                    })
+                                    .catch((err) => onNotify?.(errorMessage(err), 'err'))
+                                } else {
+                                  onOpen()
+                                }
+                              }}
+                            >
+                              <Icon name={isIniSource ? 'fileText' : 'folder'} size={13} />
+                            </button>
+                          ) : null}
+                        </div>
+                      )
+                    })}
                   </div>
                 </div>
               ) : null}
@@ -612,9 +679,16 @@ export function ModDetailsPanel({
                   <div className="muted small">{t('mod.noPakFiles')}</div>
                 ) : (
                   <div className="detail-ini">
-                    {details.pakFiles!.slice(0, 40).map((file) => (
-                      <code key={file}>{file}</code>
+                    {details.pakFiles!.slice(0, 200).map((file) => (
+                      <div key={file} className="detail-file-row" title={file}>
+                        <ScrollTitle text={file} className="detail-file-scroll" />
+                      </div>
                     ))}
+                    {details.pakFiles!.length > 200 ? (
+                      <div className="muted small" style={{ padding: '2px 6px' }}>
+                        +{details.pakFiles!.length - 200}
+                      </div>
+                    ) : null}
                   </div>
                 )}
               </div>
@@ -814,36 +888,36 @@ export function ModDetailsPanel({
                           ? `${hotkey.section} · ${t('mod.hotkeyHoldTip')}`
                           : hotkey.section
                   return (
-                    <div key={`${hotkey.section}-${index}`} title={tip}>
-                      <div className="detail-hotkey-left">
-                        <code>{hotkey.key}</code>
-                        {badge ? <em className="hotkey-hint-badge">{badge}</em> : null}
+                    <div key={`${hotkey.section}-${index}`} className="detail-hotkey-row">
+                      <div className="detail-hotkey-main" title={tip}>
+                        <div className="detail-hotkey-left">
+                          <code>{hotkey.key}</code>
+                          {badge ? <em className="hotkey-hint-badge">{badge}</em> : null}
+                        </div>
+                        <span className="muted detail-hotkey-section">{hotkey.section}</span>
                       </div>
-                      <div className="detail-hotkey-right">
-                        <span className="muted">{hotkey.section}</span>
-                        {hotkey.sourceFile ? (
-                          <button
-                            type="button"
-                            className="icon-btn"
-                            title={`${t('audit.openIniFile')}: ${hotkey.sourceFile}${hotkey.line ? `:${hotkey.line}` : ''}`}
-                            onClick={() =>
-                              void window.moddeck
-                                .openModIniFile(
-                                  gameId,
-                                  details.characterFolder,
-                                  details.folderName,
-                                  hotkey.sourceFile!
-                                )
-                                .then((res) => {
-                                  if (!res.ok) onNotify?.(res.error || t('common.operationFailed'), 'err')
-                                })
-                                .catch((err) => onNotify?.(errorMessage(err), 'err'))
-                            }
-                          >
-                            <Icon name="fileText" size={12} />
-                          </button>
-                        ) : null}
-                      </div>
+                      {hotkey.sourceFile ? (
+                        <button
+                          type="button"
+                          className="detail-hotkey-action"
+                          title={`${t('audit.openIniFile')}: ${hotkey.sourceFile}${hotkey.line ? `:${hotkey.line}` : ''}`}
+                          onClick={() =>
+                            void window.moddeck
+                              .openModIniFile(
+                                gameId,
+                                details.characterFolder,
+                                details.folderName,
+                                hotkey.sourceFile!
+                              )
+                              .then((res) => {
+                                if (!res.ok) onNotify?.(res.error || t('common.operationFailed'), 'err')
+                              })
+                              .catch((err) => onNotify?.(errorMessage(err), 'err'))
+                          }
+                        >
+                          <Icon name="fileText" size={13} />
+                        </button>
+                      ) : null}
                     </div>
                   )
                 })}
@@ -857,10 +931,10 @@ export function ModDetailsPanel({
               <div className="muted small">{t('mod.noIni')}</div>
             ) : (
               <div className="detail-ini">
-                {details.iniFiles.slice(0, 40).map((file) => (
-                  <code
+                {details.iniFiles.slice(0, 200).map((file) => (
+                  <div
                     key={file}
-                    className="clickable-ini-chip"
+                    className="detail-file-row clickable-ini-chip"
                     title={`${t('audit.openIniFile')}: ${file}`}
                     onClick={() =>
                       void window.moddeck
@@ -876,9 +950,14 @@ export function ModDetailsPanel({
                         .catch((err) => onNotify?.(errorMessage(err), 'err'))
                     }
                   >
-                    {file}
-                  </code>
+                    <ScrollTitle text={file} className="detail-file-scroll" />
+                  </div>
                 ))}
+                {details.iniFiles.length > 200 ? (
+                  <div className="muted small" style={{ padding: '2px 6px' }}>
+                    +{details.iniFiles.length - 200}
+                  </div>
+                ) : null}
               </div>
             )}
           </div>
@@ -940,10 +1019,10 @@ export function ModDetailsPanel({
             <div className="detail-section">
               <div className="detail-section-title">{t('mod.docsTitle')}</div>
               <div className="detail-ini">
-                {details.docFiles!.slice(0, 20).map((file) => (
-                  <code
+                {details.docFiles!.slice(0, 200).map((file) => (
+                  <div
                     key={file}
-                    className="clickable-ini-chip"
+                    className="detail-file-row clickable-ini-chip"
                     title={t('mod.openDocPreviewTip', { file })}
                     onClick={() => {
                       if (docLoading) return
@@ -970,9 +1049,14 @@ export function ModDetailsPanel({
                         .finally(() => setDocLoading(false))
                     }}
                   >
-                    {file}
-                  </code>
+                    <ScrollTitle text={file} className="detail-file-scroll" />
+                  </div>
                 ))}
+                {details.docFiles!.length > 200 ? (
+                  <div className="muted small" style={{ padding: '2px 6px' }}>
+                    +{details.docFiles!.length - 200}
+                  </div>
+                ) : null}
               </div>
             </div>
           ) : null}
@@ -989,6 +1073,12 @@ export function ModDetailsPanel({
               <Icon name="folder" size={15} />
               {t('common.openFolder')}
             </button>
+            {onMove ? (
+              <button className="btn ghost" onClick={onMove}>
+                <Icon name="chevronRight" size={15} />
+                {t('mod.moveBtn')}
+              </button>
+            ) : null}
             <button className="btn ghost danger-text" onClick={onDelete}>
               <Icon name="trash" size={15} />
               {t('common.delete')}

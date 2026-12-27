@@ -158,25 +158,35 @@ export function useI18n(): I18nContextValue {
   return ctx
 }
 
+export function stripAuroraGroupPrefix(name: string): string {
+  const stripped = name.replace(/^AU GRP - /i, '')
+  return stripped.trim() ? stripped : name
+}
+
 export function getLocaleCharacterName(char: CharacterInfo, effectiveLocale: string): string {
   if (char.folder === '_uncategorized' || char.isVirtual) {
     return effectiveLocale === 'zh-CN' ? '未归类' : 'Uncategorized'
   }
+  const bareFolder = stripAuroraGroupPrefix(char.folder)
   if (effectiveLocale === 'zh-CN') {
-    if (char.displayName && char.displayName !== char.folder) {
+    if (
+      char.displayName &&
+      char.displayName !== char.folder &&
+      char.displayName !== bareFolder
+    ) {
       return char.displayName
     }
     if (char.canonicalZhName && char.canonicalZhName.trim()) {
       return char.canonicalZhName.trim()
     }
-    return char.displayName || char.folder
+    return char.displayName || bareFolder
   }
   // In English / international locale:
   // If canonicalEnName is available, use it!
   if (char.canonicalEnName && char.canonicalEnName.trim()) {
     return char.canonicalEnName.trim()
   }
-  return char.displayName || char.folder
+  return char.displayName || bareFolder
 }
 
 export function getLocaleGameName(game: GameDef, effectiveLocale: string): string {

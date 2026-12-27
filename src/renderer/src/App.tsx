@@ -67,7 +67,10 @@ export default function App() {
   } | null>(null)
   const [auditReport, setAuditReport] = useState<GameConflictAuditReport | null>(null)
   const [suppressLaunchConflictWarn, setSuppressLaunchConflictWarn] = useState(false)
-  const [pendingLaunch, setPendingLaunch] = useState<'game' | 'loader' | null>(null)
+  const [pendingLaunch, setPendingLaunch] = useState<{
+    kind: 'game' | 'loader'
+    loaderMode?: 'quick' | 'gui'
+  } | null>(null)
   const [envWarning, setEnvWarning] = useState<EnvironmentCheck | null>(null)
   const [availableUpdate, setAvailableUpdate] = useState<UpdateCheckResult | null>(null)
   const [updatedNotice, setUpdatedNotice] = useState<{ from: string; to: string } | null>(null)
@@ -738,6 +741,45 @@ export default function App() {
     }
   }
 
+  async function handleMoveMod(mod: ModInfo, dstGameId: GameId, dstCharacter: string) {
+    if (!snapshot || !selected) return
+    const srcGameId = snapshot.game.id
+    const srcChar = selected.folder
+    setBusy(true)
+    try {
+      const res = await window.moddeck.moveMod(srcGameId, srcChar, mod.folderName, dstGameId, dstCharacter)
+      if (!res.ok) {
+        notify(res.error || t('common.operationFailed'), 'err')
+        return
+      }
+      const dstGameDef = boot?.games.find((g) => g.id === dstGameId)
+      const dstGameName = dstGameDef ? getLocaleGameShortName(dstGameDef, effectiveLocale) : dstGameId
+      notify(
+        dstGameId === srcGameId
+          ? t('common.movedModSuccess', { name: mod.name, character: dstCharacter })
+          : t('common.movedModCrossGameSuccess', {
+              name: mod.name,
+              game: dstGameName,
+              character: dstCharacter
+            }),
+        'ok'
+      )
+      const nextSnap = await refreshSnapshot(srcGameId)
+      const stillChar = nextSnap.characters.find((c) => c.folder === srcChar)
+      if (stillChar) {
+        setSelected(stillChar)
+        await loadModsFor(srcGameId, stillChar)
+      } else {
+        setSelected(null)
+        setView('library')
+      }
+    } catch (error) {
+      notify(errorMessage(error), 'err')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   function isExternalFileDrag(event: DragEvent<HTMLElement>): boolean {
     return Array.from(event.dataTransfer.types).includes('Files')
   }
@@ -1147,7 +1189,11 @@ export default function App() {
     )
   }, [auditReport, snapshot])
 
-  async function launchConfigured(kind: 'game' | 'loader', bypassGuard = false) {
+  async function launchConfigured(
+    kind: 'game' | 'loader',
+    bypassGuard = false,
+    loaderMode: 'quick' | 'gui' = 'quick'
+  ) {
     if (!snapshot) return
     if (!bypassGuard && !suppressLaunchConflictWarn && snapshot.modsPathExists) {
       try {
@@ -1162,7 +1208,7 @@ export default function App() {
             (item.severity === 'high' || item.severity === 'warning')
         )
         if (blocking.length > 0) {
-          setPendingLaunch(kind)
+          setPendingLaunch({ kind, loaderMode })
           return
         }
       } catch {
@@ -1173,7 +1219,7 @@ export default function App() {
       const result =
         kind === 'game'
           ? await window.moddeck.launchGame(snapshot.game.id)
-          : await window.moddeck.launchLoader(snapshot.game.id)
+          : await window.moddeck.launchLoader(snapshot.game.id, loaderMode)
       if (!result.ok) notify(result.error || t('common.startupFailed'), 'err')
     } catch (error) {
       notify(errorMessage(error), 'err')
@@ -1442,6 +1488,11 @@ export default function App() {
             onCover={changeCover}
             onOpenCharacterFolder={openCharacterFolder}
             onAutoCategorize={handleAutoCategorizeUeMods}
+            games={boot.games}
+            settings={boot.settings}
+            rosterMap={boot.rosterMap}
+            currentCharacters={snapshot.characters}
+            onMoveMod={handleMoveMod}
             onReorderMods={reorderMods}
             onRefresh={() =>
               void (async () => {
@@ -1468,7 +1519,7 @@ export default function App() {
             onRefresh={() => void refreshSnapshot(snapshot.game.id)}
             onOpenSettings={(targetTab) => { setSettingsTab(targetTab ?? 'games'); setView('settings'); }}
             onLaunchGame={() => void launchConfigured('game')}
-            onLaunchLoader={() => void launchConfigured('loader')}
+            onLaunchLoader={(mode) => void launchConfigured('loader', false, mode ?? 'quick')}
             onReorderCharacters={reorderCharacters}
             onAdd={() => setCreating(true)}
             onOpenRosterPresets={() => setShowRosterPresets(true)}
@@ -1525,7 +1576,7 @@ export default function App() {
                 onClick={() => {
                   const target = pendingLaunch
                   setPendingLaunch(null)
-                  void launchConfigured(target, true)
+                  void launchConfigured(target.kind, true, target.loaderMode ?? 'quick')
                 }}
               >
                 <Icon name="external" size={14} />

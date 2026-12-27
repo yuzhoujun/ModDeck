@@ -392,6 +392,12 @@ export interface NormalizeCharacterFoldersResult {
   error?: string
 }
 
+export interface MoveModResult {
+  ok: boolean
+  newFolderName?: string
+  error?: string
+}
+
 export interface ModDocReadResult {
   ok: boolean
   fileName: string

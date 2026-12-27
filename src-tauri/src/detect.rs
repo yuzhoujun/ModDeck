@@ -609,6 +609,50 @@ pub fn read_aurora_config() -> Option<AuroraConfigInfo> {
     read_aurora_config_from_path(&cfg_path)
 }
 
+/// Updates only `"selected_game"` in an existing Aurora `config.json` file atomically,
+/// leaving all other fields intact and doing nothing if Aurora has not created the file yet.
+pub fn set_aurora_selected_game_at_path(
+    cfg_path: &Path,
+    aurora_game_key: &str,
+) -> Result<(), String> {
+    let key = aurora_game_key.trim();
+    if key.is_empty() || !cfg_path.is_file() {
+        return Ok(());
+    }
+    let bytes = fs::read(cfg_path).map_err(|e| format!("Failed to read Aurora config: {e}"))?;
+    let mut val: Value =
+        serde_json::from_slice(&bytes).map_err(|e| format!("Invalid Aurora config JSON: {e}"))?;
+    let Some(obj) = val.as_object_mut() else {
+        return Err("Aurora config root must be a JSON object".to_string());
+    };
+    if obj.get("selected_game").and_then(|v| v.as_str()) == Some(key) {
+        return Ok(());
+    }
+    obj.insert("selected_game".to_string(), Value::String(key.to_string()));
+    let serialized = serde_json::to_string_pretty(&val)
+        .map_err(|e| format!("Failed to serialize Aurora config: {e}"))?;
+    let parent = cfg_path.parent().unwrap_or_else(|| Path::new("."));
+    let tmp_path = parent.join(format!("config.json.moddeck-tmp-{}", std::process::id()));
+    fs::write(&tmp_path, serialized)
+        .map_err(|e| format!("Failed to write temp Aurora config: {e}"))?;
+    if let Err(err) = fs::rename(&tmp_path, cfg_path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(format!("Failed to update Aurora config: {err}"));
+    }
+    Ok(())
+}
+
+pub fn set_aurora_selected_game(aurora_game_key: &str) -> Result<(), String> {
+    let Ok(appdata) = std::env::var("APPDATA") else {
+        return Ok(());
+    };
+    let cfg_path = PathBuf::from(appdata)
+        .join("Aurora")
+        .join("UserData")
+        .join("config.json");
+    set_aurora_selected_game_at_path(&cfg_path, aurora_game_key)
+}
+
 pub fn resolve_aurora_exe(raw_or_root: &str) -> Option<PathBuf> {
     let trimmed = normalize_display_path(raw_or_root);
     if trimmed.is_empty() {
@@ -804,7 +848,7 @@ fn build_ue_environment_check(
 
         if let Some(cfg) = aurora_cfg {
             if let Some(g_cfg) = cfg.games.get(&key_lower) {
-                for addon_key in ["csn_rem", "hud_control", "uid_rem"] {
+                for addon_key in ["csn_rem", "uid_rem"] {
                     if let Some(&enabled) = g_cfg.addons.get(addon_key) {
                         aurora_addons.push(AuroraAddonStatus {
                             key: addon_key.to_string(),
@@ -2436,6 +2480,30 @@ mod tests {
             false,
         );
         assert_eq!(missing_check.everlight_ready, Some(false));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn updates_only_selected_game_in_aurora_config() {
+        let root = std::env::temp_dir().join(format!("moddeck-aurora-sel-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let missing = root.join("missing.json");
+        assert!(set_aurora_selected_game_at_path(&missing, "nte").is_ok());
+        assert!(!missing.exists());
+
+        let cfg = root.join("config.json");
+        fs::write(
+            &cfg,
+            r#"{"selected_game":"sp","gb_show_nsfw":true,"custom_keep":42}"#,
+        )
+        .unwrap();
+        set_aurora_selected_game_at_path(&cfg, "nte").unwrap();
+        let parsed: Value = serde_json::from_slice(&fs::read(&cfg).unwrap()).unwrap();
+        assert_eq!(parsed["selected_game"], "nte");
+        assert_eq!(parsed["gb_show_nsfw"], true);
+        assert_eq!(parsed["custom_keep"], 42);
 
         let _ = fs::remove_dir_all(&root);
     }

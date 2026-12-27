@@ -760,6 +760,7 @@ fn is_preserved_outer_file(name: &str) -> bool {
     lower.ends_with(".txt")
         || lower.ends_with(".md")
         || lower == "mod.json"
+        || lower == "mod.ini"
         || is_preview_image_name(&lower)
 }
 
@@ -1920,13 +1921,20 @@ pub fn commit_import_session_detached(
             }
             let item_is_ue_pak =
                 effective_game_engine(&item_game, settings.games.get(&item_game.id)) == ENGINE_UE_PAK;
+            let item_use_aurora =
+                crate::ue_pak::uses_aurora_groups(&item_game, settings.games.get(&item_game.id));
 
             let raw_char = if commit_item.character_folder.trim().is_empty() {
                 active.candidate.suggested_character.as_str()
             } else {
                 commit_item.character_folder.as_str()
             };
-            let char_folder = sanitize_segment(raw_char, "其他");
+            let base_char_folder = sanitize_segment(raw_char, "其他");
+            let char_folder = crate::ue_pak::resolve_aurora_target_folder(
+                item_mods_root,
+                &base_char_folder,
+                item_use_aurora,
+            );
             let char_dir = item_mods_root.join(&char_folder);
             if !char_dir.exists() {
                 created_characters.insert(char_folder.clone());
@@ -2701,7 +2709,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(commit.imported_mods, 1);
-        let placed = sp_mods.join("法索").join("Firtho_Black_Vampire_v1.0.6");
+        let placed = sp_mods
+            .join("AU GRP - 法索")
+            .join("Firtho_Black_Vampire_v1.0.6");
         assert!(placed.join("FV_Firtho_106_P.pak").is_file());
         assert!(placed.join("使用说明.txt").is_file());
         assert!(placed.join("自愿赞助.png").is_file());
@@ -2832,7 +2842,11 @@ mod tests {
         .unwrap();
 
         assert_eq!(res.imported_mods, 2);
-        assert!(sp_mods.join("红蔷薇").join("Rosy").join("Rosy_P.pak").is_file());
+        assert!(sp_mods
+            .join("AU GRP - 红蔷薇")
+            .join("Rosy")
+            .join("Rosy_P.pak")
+            .is_file());
         assert!(ef_mods.join("伊冯").join("Yvonne_Skin").join("mod.ini").is_file());
         assert!(res.affected_games.contains(&"silver-palace".to_string()));
         assert!(res.affected_games.contains(&"endfield".to_string()));

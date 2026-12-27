@@ -1494,12 +1494,17 @@ pub fn sync_missing_roster_folders_to_disk(
             } else {
                 entry.zh.as_str()
             };
-            let folder_name: String = raw_name
+            let cleaned_name: String = raw_name
                 .chars()
                 .filter(|c| !matches!(c, '\\' | '/' | ':' | '*' | '?' | '"' | '<' | '>' | '|'))
                 .collect::<String>()
                 .trim()
                 .to_string();
+            let folder_name = if crate::ue_pak::uses_aurora_groups(&game, Some(gs)) {
+                crate::ue_pak::format_aurora_group_folder(&cleaned_name)
+            } else {
+                cleaned_name
+            };
             if folder_name.is_empty() || !is_safe_segment(&folder_name) {
                 continue;
             }
@@ -1763,6 +1768,7 @@ pub fn normalize_game_character_folders(
     let to_en = !target_locale.trim().to_ascii_lowercase().starts_with("zh");
     let is_ue_pak =
         crate::games::effective_game_engine(game, Some(game_settings)) == crate::models::ENGINE_UE_PAK;
+    let use_aurora = crate::ue_pak::uses_aurora_groups(game, Some(game_settings));
     let roster_cache = crate::roster::load_roster_cache(base_dir);
     let base = resolve_character_base(mods_path);
 
@@ -1794,7 +1800,15 @@ pub fn normalize_game_character_folders(
     let mut errors: Vec<String> = Vec::new();
 
     for (idx, (src_dir, old_name)) in candidates.into_iter().enumerate() {
+        let bare_old = crate::ue_pak::strip_aurora_group_prefix(&old_name).to_string();
         let display_hint = crate::metadata::get_character_meta(metadata, &game.id, &old_name)
+            .or_else(|| {
+                if bare_old != old_name {
+                    crate::metadata::get_character_meta(metadata, &game.id, &bare_old)
+                } else {
+                    None
+                }
+            })
             .and_then(|m| m.display_name.clone())
             .filter(|s| !s.trim().is_empty());
 
@@ -1806,13 +1820,24 @@ pub fn normalize_game_character_folders(
             }
         };
 
-        let target_opt = lookup(&old_name)
+        let target_opt = lookup(&bare_old)
             .or_else(|| display_hint.as_deref().and_then(lookup));
-        let Some(target_raw) = target_opt else {
-            skipped_count += 1;
-            continue;
+        let target = if use_aurora {
+            if let Some(canonical) = target_opt {
+                crate::ue_pak::format_aurora_group_folder(&canonical)
+            } else if !old_name.starts_with(crate::ue_pak::AURORA_GROUP_PREFIX) {
+                crate::ue_pak::format_aurora_group_folder(&bare_old)
+            } else {
+                skipped_count += 1;
+                continue;
+            }
+        } else {
+            let Some(target_raw) = target_opt else {
+                skipped_count += 1;
+                continue;
+            };
+            target_raw.trim().to_string()
         };
-        let target = target_raw.trim().to_string();
         if target.is_empty() || !is_safe_segment(&target) || target == old_name {
             skipped_count += 1;
             continue;
@@ -1907,7 +1932,7 @@ pub fn normalize_game_character_folders(
                 if old_meta
                     .display_name
                     .as_deref()
-                    .map(|d| d == old_name)
+                    .map(|d| d == old_name || d == bare_old)
                     .unwrap_or(false)
                 {
                     old_meta.display_name = None;
@@ -2000,6 +2025,173 @@ pub fn normalize_game_character_folders(
     }
 }
 
+/// Moves a single mod folder across characters or same-engine games, preserving disabled state
+/// and migrating recent history, custom ordering, and preset references.
+pub fn move_mod_to_destination(
+    base_dir: &Path,
+    settings: &mut Settings,
+    src_game_id: &str,
+    src_char: &str,
+    mod_folder: &str,
+    dst_game_id: &str,
+    dst_char: &str,
+) -> crate::models::MoveModResult {
+    use crate::models::{MoveModResult, ENGINE_UE_PAK, VIRTUAL_UNCATEGORIZED_FOLDER};
+
+    let err_res = |msg: String| MoveModResult {
+        ok: false,
+        new_folder_name: None,
+        error: Some(msg),
+    };
+
+    let Some(src_game) = crate::games::get_game(settings, src_game_id) else {
+        return err_res(format!("Unknown source game: {src_game_id}"));
+    };
+    let Some(dst_game) = crate::games::get_game(settings, dst_game_id) else {
+        return err_res(format!("Unknown target game: {dst_game_id}"));
+    };
+    let src_gs = settings.games.get(&src_game.id).cloned().unwrap_or_default();
+    let dst_gs = settings.games.get(&dst_game.id).cloned().unwrap_or_default();
+    let src_engine = crate::games::effective_game_engine(&src_game, Some(&src_gs));
+    let dst_engine = crate::games::effective_game_engine(&dst_game, Some(&dst_gs));
+    if src_engine != dst_engine {
+        return err_res("Cannot move a mod between different engine types (XXMI vs UE Pak)".to_string());
+    }
+
+    let dst_char_trimmed = dst_char.trim();
+    if dst_char_trimmed.is_empty()
+        || dst_char_trimmed == VIRTUAL_UNCATEGORIZED_FOLDER
+        || !is_safe_segment(dst_char_trimmed)
+    {
+        return err_res("Invalid target category folder name".to_string());
+    }
+    if src_game.id == dst_game.id && src_char == dst_char_trimmed {
+        return err_res("Target category is the same as the current category".to_string());
+    }
+
+    let src_mods = Path::new(&src_gs.mods_path);
+    let dst_mods = Path::new(&dst_gs.mods_path);
+    if src_gs.mods_path.trim().is_empty() || !src_mods.is_dir() {
+        return err_res("Source Mods directory does not exist".to_string());
+    }
+    if dst_gs.mods_path.trim().is_empty() || !dst_mods.is_dir() {
+        return err_res("Target game Mods directory does not exist".to_string());
+    }
+
+    let src_dir = if src_engine == ENGINE_UE_PAK {
+        match crate::ue_pak::resolve_ue_mod_dir(src_mods, src_char, mod_folder) {
+            Ok(p) => p,
+            Err(e) => return err_res(e),
+        }
+    } else {
+        match resolve_mod_target_dir(src_mods, src_char, mod_folder) {
+            Ok(p) => p,
+            Err(e) => return err_res(e),
+        }
+    };
+    let actual_name = src_dir
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(mod_folder)
+        .to_string();
+
+    let dst_base = resolve_character_base(dst_mods);
+    let dst_use_aurora =
+        crate::ue_pak::uses_aurora_groups(&dst_game, Some(&dst_gs));
+    let dst_char_resolved =
+        crate::ue_pak::resolve_aurora_target_folder(&dst_base, dst_char_trimmed, dst_use_aurora);
+    let dst_char_trimmed = dst_char_resolved.as_str();
+    let dst_char_dir = dst_base.join(dst_char_trimmed);
+    if !is_inside(&dst_base, &dst_char_dir) {
+        return err_res("Target category escapes Mods root".to_string());
+    }
+    if let Err(err) = fs::create_dir_all(&dst_char_dir) {
+        return err_res(format!("Failed to create target category folder: {err}"));
+    }
+
+    let final_folder_name = if src_engine == ENGINE_UE_PAK {
+        if dst_char_dir.join(&actual_name).exists() {
+            unique_dir_name(&dst_char_dir, &actual_name)
+        } else {
+            actual_name.clone()
+        }
+    } else {
+        let was_disabled = actual_name.to_ascii_lowercase().starts_with("disabled_");
+        let bare = strip_disabled_prefix(&actual_name);
+        let mut candidate_bare = bare.to_string();
+        if dst_char_dir.join(&candidate_bare).exists()
+            || dst_char_dir.join(format!("DISABLED_{candidate_bare}")).exists()
+        {
+            let mut idx = 2usize;
+            loop {
+                let test = format!("{bare} ({idx})");
+                if !dst_char_dir.join(&test).exists()
+                    && !dst_char_dir.join(format!("DISABLED_{test}")).exists()
+                {
+                    candidate_bare = test;
+                    break;
+                }
+                idx += 1;
+            }
+        }
+        if was_disabled {
+            format!("DISABLED_{candidate_bare}")
+        } else {
+            candidate_bare
+        }
+    };
+
+    let dst_dir = dst_char_dir.join(&final_folder_name);
+    if let Err(err) = move_dir_or_copy(&src_dir, &dst_dir) {
+        return err_res(err);
+    }
+
+    let src_clean = strip_disabled_prefix(&actual_name).to_string();
+    let dst_clean = strip_disabled_prefix(&final_folder_name).to_string();
+
+    // Update recent_mods
+    for rec in &mut settings.recent_mods {
+        if rec.game_id == src_game.id
+            && rec.character_folder == src_char
+            && strip_disabled_prefix(&rec.mod_folder).eq_ignore_ascii_case(&src_clean)
+        {
+            rec.game_id = dst_game.id.clone();
+            rec.character_folder = dst_char_trimmed.to_string();
+            rec.mod_folder = final_folder_name.clone();
+            rec.name = dst_clean.clone();
+        }
+    }
+
+    // Update mod_orders
+    let old_key = format!("{}:{src_char}", src_game.id);
+    if let Some(list) = settings.mod_orders.get_mut(&old_key) {
+        list.retain(|item| !item.eq_ignore_ascii_case(&src_clean));
+    }
+    let new_key = format!("{}:{dst_char_trimmed}", dst_game.id);
+    if let Some(dst_list) = settings.mod_orders.get_mut(&new_key) {
+        if !dst_list.iter().any(|item| item.eq_ignore_ascii_case(&dst_clean)) {
+            dst_list.push(dst_clean.clone());
+        }
+    }
+
+    let _ = crate::settings::save_settings_atomic(base_dir, settings);
+    crate::presets::move_mod_presets(
+        base_dir,
+        &src_game.id,
+        src_char,
+        &dst_game.id,
+        dst_char_trimmed,
+        &src_clean,
+        &dst_clean,
+    );
+
+    MoveModResult {
+        ok: true,
+        new_folder_name: Some(final_folder_name),
+        error: None,
+    }
+}
+
 #[cfg(test)]
 mod stage1_tests {
     use super::*;
@@ -2078,17 +2270,23 @@ mod stage1_tests {
         );
         assert!(zh_res.ok, "{:?}", zh_res.error);
         assert_eq!(zh_res.renamed_count, 2);
-        assert!(mods_dir.join("阿芙").join("ModAlf").join("a_P.pak").is_file());
-        assert!(mods_dir.join("厄什栗").join("ModAshley").join("b_P.pak").is_file());
+        assert!(mods_dir.join("AU GRP - 阿芙").join("ModAlf").join("a_P.pak").is_file());
+        assert!(mods_dir.join("AU GRP - 厄什栗").join("ModAshley").join("b_P.pak").is_file());
         assert_eq!(
-            metadata.games["silver-palace"]["阿芙"].select_mode.as_deref(),
+            metadata.games["silver-palace"]["AU GRP - 阿芙"].select_mode.as_deref(),
             Some("single")
         );
-        assert_eq!(settings.character_orders["silver-palace"], vec!["阿芙", "厄什栗"]);
-        assert_eq!(settings.mod_orders["silver-palace:阿芙"], vec!["ModAlf"]);
-        assert_eq!(settings.recent_mods[0].character_folder, "阿芙");
+        assert_eq!(
+            settings.character_orders["silver-palace"],
+            vec!["AU GRP - 阿芙", "AU GRP - 厄什栗"]
+        );
+        assert_eq!(
+            settings.mod_orders["silver-palace:AU GRP - 阿芙"],
+            vec!["ModAlf"]
+        );
+        assert_eq!(settings.recent_mods[0].character_folder, "AU GRP - 阿芙");
         let saved_presets = crate::presets::get_roster_presets(&base_dir, &game.id);
-        assert!(saved_presets[0].assignments.contains_key("阿芙"));
+        assert!(saved_presets[0].assignments.contains_key("AU GRP - 阿芙"));
 
         // Now test merge case (ZH -> EN when both 红蔷薇 and Rosy exist)
         fs::create_dir_all(mods_dir.join("红蔷薇").join("ModA")).unwrap();
@@ -2107,8 +2305,103 @@ mod stage1_tests {
         assert!(en_res.ok, "{:?}", en_res.error);
         assert_eq!(en_res.merged_count, 1);
         assert!(!mods_dir.join("红蔷薇").exists());
-        assert!(mods_dir.join("Rosy").join("ModA").join("a_P.pak").is_file());
-        assert!(mods_dir.join("Rosy").join("ModB").join("b_P.pak").is_file());
+        assert!(!mods_dir.join("Rosy").exists());
+        assert!(mods_dir.join("AU GRP - Rosy").join("ModA").join("a_P.pak").is_file());
+        assert!(mods_dir.join("AU GRP - Rosy").join("ModB").join("b_P.pak").is_file());
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn moves_mod_across_characters_and_same_engine_games_and_rejects_cross_engine() {
+        let root = std::env::temp_dir().join(format!("moddeck-move-mod-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let base_dir = root.join("data");
+        let ef_mods = root.join("EFMI").join("Mods");
+        let sp_mods = root.join("SP").join("AuroraMods");
+        let nte_mods = root.join("NTE").join("AuroraMods");
+        fs::create_dir_all(ef_mods.join("伊冯").join("DISABLED_SkinA")).unwrap();
+        fs::write(ef_mods.join("伊冯").join("DISABLED_SkinA").join("mod.ini"), "[Constants]\n").unwrap();
+        fs::create_dir_all(sp_mods.join("FlatMod")).unwrap();
+        fs::write(sp_mods.join("FlatMod").join("flat_99_P.pak"), b"pak").unwrap();
+        fs::create_dir_all(&nte_mods).unwrap();
+
+        let mut settings = crate::settings::default_settings();
+        settings.games.insert(
+            "endfield".to_string(),
+            GameSettings {
+                mods_path: ef_mods.to_string_lossy().to_string(),
+                engine: Some(crate::models::ENGINE_XXMI.to_string()),
+                ..Default::default()
+            },
+        );
+        settings.games.insert(
+            "silver-palace".to_string(),
+            GameSettings {
+                mods_path: sp_mods.to_string_lossy().to_string(),
+                engine: Some(crate::models::ENGINE_UE_PAK.to_string()),
+                ..Default::default()
+            },
+        );
+        settings.games.insert(
+            "neverness-to-everness".to_string(),
+            GameSettings {
+                mods_path: nte_mods.to_string_lossy().to_string(),
+                engine: Some(crate::models::ENGINE_UE_PAK.to_string()),
+                ..Default::default()
+            },
+        );
+        settings.recent_mods.push(crate::models::RecentMod {
+            game_id: "endfield".to_string(),
+            character_folder: "伊冯".to_string(),
+            mod_folder: "DISABLED_SkinA".to_string(),
+            name: "SkinA".to_string(),
+            at: 1.0,
+        });
+
+        // 1. Same-game XXMI move preserves DISABLED_ prefix and updates recent_mods
+        let r1 = move_mod_to_destination(
+            &base_dir,
+            &mut settings,
+            "endfield",
+            "伊冯",
+            "DISABLED_SkinA",
+            "endfield",
+            "佩丽卡",
+        );
+        assert!(r1.ok, "{:?}", r1.error);
+        assert_eq!(r1.new_folder_name.as_deref(), Some("DISABLED_SkinA"));
+        assert!(ef_mods.join("佩丽卡").join("DISABLED_SkinA").join("mod.ini").is_file());
+        assert_eq!(settings.recent_mods[0].character_folder, "佩丽卡");
+
+        // 2. Cross-game same-engine UE Pak move from _uncategorized -> neverness-to-everness
+        let r2 = move_mod_to_destination(
+            &base_dir,
+            &mut settings,
+            "silver-palace",
+            crate::models::VIRTUAL_UNCATEGORIZED_FOLDER,
+            "FlatMod",
+            "neverness-to-everness",
+            "其他",
+        );
+        assert!(r2.ok, "{:?}", r2.error);
+        assert!(nte_mods
+            .join("AU GRP - 其他")
+            .join("FlatMod")
+            .join("flat_99_P.pak")
+            .is_file());
+
+        // 3. Cross-engine move rejected
+        let r3 = move_mod_to_destination(
+            &base_dir,
+            &mut settings,
+            "endfield",
+            "佩丽卡",
+            "DISABLED_SkinA",
+            "silver-palace",
+            "阿芙",
+        );
+        assert!(!r3.ok);
 
         let _ = fs::remove_dir_all(&root);
     }
