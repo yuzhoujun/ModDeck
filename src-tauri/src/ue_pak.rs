@@ -1183,6 +1183,7 @@ struct UtocCompBlock {
 
 #[derive(Debug)]
 struct UtocIndex {
+    mount_point: String,
     comp_block_size: u32,
     offset_lengths: Vec<(u64, u64)>,
     comp_blocks: Vec<UtocCompBlock>,
@@ -1304,7 +1305,7 @@ fn parse_utoc_index(utoc_path: &Path) -> Option<UtocIndex> {
 
     let dir_buf = data.get(pos..pos.checked_add(dir_idx_sz)?)?;
     let mut dpos = 0usize;
-    let _mount_point = read_fstring(dir_buf, &mut dpos)?;
+    let mount_point = read_fstring(dir_buf, &mut dpos)?;
     let dir_cnt = read_u32_le(dir_buf, &mut dpos)? as usize;
     let mut dirs = Vec::with_capacity(dir_cnt);
     for _ in 0..dir_cnt {
@@ -1385,6 +1386,7 @@ fn parse_utoc_index(utoc_path: &Path) -> Option<UtocIndex> {
     }
 
     Some(UtocIndex {
+        mount_point,
         comp_block_size,
         offset_lengths,
         comp_blocks,
@@ -2186,9 +2188,185 @@ fn extract_nonzero_pakchunk(file_name: &str) -> Option<u64> {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+pub struct UePluginAuditContext {
+    pub win64_dir: Option<PathBuf>,
+    pub aurora_addons: HashMap<String, bool>,
+    pub aurora_custom_addons: Vec<String>,
+    pub aurora_custom_addons_toggled: bool,
+    pub aurora_injected_plugins: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SpfRuntimeConfig {
+    disable_camera_fade: bool,
+    hide_uid: bool,
+}
+
+impl Default for SpfRuntimeConfig {
+    fn default() -> Self {
+        Self {
+            disable_camera_fade: true,
+            hide_uid: true,
+        }
+    }
+}
+
+fn parse_ini_bool(raw: &str) -> Option<bool> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" => Some(true),
+        "false" | "0" | "no" | "off" => Some(false),
+        _ => None,
+    }
+}
+
+fn parse_spf_runtime_ini(path: &Path) -> Option<SpfRuntimeConfig> {
+    const MAX_SPF_INI_BYTES: u64 = 512 * 1024;
+    let meta = fs::metadata(path).ok()?;
+    if meta.len() > MAX_SPF_INI_BYTES {
+        return None;
+    }
+    let bytes = fs::read(path).ok()?;
+    let text = decode_text_lossy_bom(&bytes);
+    let mut cfg = SpfRuntimeConfig::default();
+    let mut section = String::new();
+    for raw_line in text.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with(';') || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some(after_open) = trimmed.strip_prefix('[') {
+            if let Some(end_idx) = after_open.find(']') {
+                section = after_open[..end_idx].trim().to_ascii_lowercase();
+                continue;
+            }
+        }
+        if !section.is_empty() && section != "runtime" {
+            continue;
+        }
+        let clean = trimmed
+            .split(';')
+            .next()
+            .unwrap_or("")
+            .split('#')
+            .next()
+            .unwrap_or("")
+            .trim();
+        let Some((lhs, rhs)) = clean.split_once('=') else {
+            continue;
+        };
+        let key = lhs.trim().to_ascii_lowercase();
+        let Some(val) = parse_ini_bool(rhs) else {
+            continue;
+        };
+        match key.as_str() {
+            "disable_camera_fade" => cfg.disable_camera_fade = val,
+            "hide_uid" => cfg.hide_uid = val,
+            _ => {}
+        }
+    }
+    Some(cfg)
+}
+
+fn path_basename_lower(raw: &str) -> String {
+    raw.rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(raw)
+        .trim()
+        .to_ascii_lowercase()
+}
+
+fn is_spf_plugin_name(raw: &str) -> bool {
+    let name = path_basename_lower(raw);
+    name == "spf.asi" || name == "spf.dll"
+}
+
+fn dir_contains_spf_plugin(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        if !entry.path().is_file() {
+            continue;
+        }
+        if let Some(name) = entry.file_name().to_str() {
+            if is_spf_plugin_name(name) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn find_spf_ini(mods_path: &Path, win64_dir: Option<&Path>) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = vec![mods_path.join("_SPF").join("spf.ini")];
+    if let Some(parent) = mods_path.parent() {
+        candidates.push(parent.join("_SPF").join("spf.ini"));
+    }
+    if let Some(w64) = win64_dir {
+        candidates.push(w64.join("Plugins").join("SPF").join("spf.ini"));
+        candidates.push(w64.join("SPF").join("spf.ini"));
+        candidates.push(w64.join("spf.ini"));
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+fn classify_functional_buckets(name: &str, is_native_dll_or_asi: bool) -> Vec<&'static str> {
+    const ANTI_DITHER_KWS: &[&str] = &[
+        "censor",
+        "csn_rem",
+        "dither",
+        "nofade",
+        "no_fade",
+        "camera_fade",
+        "camerafade",
+        "greendamn",
+        "反虚化",
+        "去虚化",
+        "去除虚化",
+        "取消虚化",
+        "虚化",
+    ];
+    const HIDE_UID_KWS: &[&str] = &[
+        "uid_rem",
+        "hide_uid",
+        "hideuid",
+        "nouid",
+        "no_uid",
+        "remove_uid",
+        "removeuid",
+        "watermark",
+        "隐藏uid",
+        "去uid",
+        "隐藏水印",
+        "去水印",
+    ];
+    const RESHADE_KWS: &[&str] = &["reshade", "rshd"];
+    const UPSCALER_KWS: &[&str] = &["optiscaler", "optsc", "dlssg_to_fsr3"];
+
+    let lower = name.to_ascii_lowercase();
+    let mut matched = Vec::new();
+    if ANTI_DITHER_KWS.iter().any(|kw| lower.contains(kw)) {
+        matched.push("anti-dithering");
+    }
+    if HIDE_UID_KWS.iter().any(|kw| lower.contains(kw)) {
+        matched.push("hide-uid");
+    }
+    if is_native_dll_or_asi {
+        if RESHADE_KWS.iter().any(|kw| lower.contains(kw)) || lower == "dxgi.dll" {
+            matched.push("reshade");
+        }
+        if UPSCALER_KWS.iter().any(|kw| lower.contains(kw)) {
+            matched.push("upscaler");
+        }
+    }
+    matched
+}
+
 /// Audits enabled UE Pak / Aurora mods for filename collisions, chunk collisions,
 /// missing IoStore companions, legacy `.pak.llc` files, multi-mod category overrides,
-/// unencrypted `.pak` overlapping asset paths, and Win64 environment conflicts.
+/// unencrypted `.pak`/`.utoc` overlapping asset paths, and Win64 environment conflicts.
+#[cfg(test)]
 pub fn audit_ue_pak_conflicts(
     game_id: &str,
     mods_path: &Path,
@@ -2196,10 +2374,29 @@ pub fn audit_ue_pak_conflicts(
     environment: Option<EnvironmentCheck>,
     is_en: bool,
 ) -> GameConflictAuditReport {
+    audit_ue_pak_conflicts_with_context(
+        game_id,
+        mods_path,
+        ignored_mod_dirs,
+        environment,
+        &UePluginAuditContext::default(),
+        is_en,
+    )
+}
+
+pub fn audit_ue_pak_conflicts_with_context(
+    game_id: &str,
+    mods_path: &Path,
+    ignored_mod_dirs: &[String],
+    environment: Option<EnvironmentCheck>,
+    plugin_ctx: &UePluginAuditContext,
+    is_en: bool,
+) -> GameConflictAuditReport {
     #[derive(Clone)]
     struct EnabledUeMod {
         character_folder: String,
         folder_name: String,
+        mod_dir: PathBuf,
         live_paks: Vec<(String, PathBuf)>,
         missing_companions: bool,
         legacy_llc_files: Vec<String>,
@@ -2276,6 +2473,7 @@ pub fn audit_ue_pak_conflicts(
             return Some(EnabledUeMod {
                 character_folder: char_folder.to_string(),
                 folder_name: mod_folder.to_string(),
+                mod_dir: mod_path.to_path_buf(),
                 live_paks,
                 missing_companions: false,
                 legacy_llc_files,
@@ -2288,6 +2486,7 @@ pub fn audit_ue_pak_conflicts(
         Some(EnabledUeMod {
             character_folder: char_folder.to_string(),
             folder_name: mod_folder.to_string(),
+            mod_dir: mod_path.to_path_buf(),
             live_paks,
             missing_companions,
             legacy_llc_files: Vec::new(),
@@ -2392,10 +2591,10 @@ pub fn audit_ue_pak_conflicts(
             .iter()
             .map(|&i| enabled_mods[i].character_folder.as_str())
             .collect();
-        let scope = if chars.len() == 1 {
-            "intra-character"
+        let scope = if chars.len() == 1 && !chars.contains(VIRTUAL_UNCATEGORIZED_FOLDER) {
+            "intra"
         } else {
-            "cross-character"
+            "cross"
         };
         let display_name = entries
             .first()
@@ -2480,10 +2679,10 @@ pub fn audit_ue_pak_conflicts(
             .iter()
             .map(|&i| enabled_mods[i].character_folder.as_str())
             .collect();
-        let scope = if chars.len() == 1 {
-            "intra-character"
+        let scope = if chars.len() == 1 && !chars.contains(VIRTUAL_UNCATEGORIZED_FOLDER) {
+            "intra"
         } else {
-            "cross-character"
+            "cross"
         };
         let locations: Vec<ConflictAuditModLocation> = entries
             .iter()
@@ -2547,7 +2746,7 @@ pub fn audit_ue_pak_conflicts(
             id: next_id("missing-trio"),
             severity: "high".to_string(),
             category: "pak-missing-companions".to_string(),
-            scope: Some("intra-character".to_string()),
+            scope: Some("intra".to_string()),
             hotkey: None,
             register: None,
             message: if is_en {
@@ -2581,11 +2780,17 @@ pub fn audit_ue_pak_conflicts(
                 unguarded: None,
             })
             .collect();
+        let llc_chars: HashSet<&str> = legacy_llc_hits.iter().map(|(ch, _, _)| ch.as_str()).collect();
+        let llc_scope = if llc_chars.len() == 1 && !llc_chars.contains(VIRTUAL_UNCATEGORIZED_FOLDER) {
+            "intra"
+        } else {
+            "cross"
+        };
         items.push(GameConflictAuditItem {
             id: next_id("llc"),
             severity: "warning".to_string(),
             category: "pak-legacy-llc".to_string(),
-            scope: Some("intra-character".to_string()),
+            scope: Some(llc_scope.to_string()),
             hotkey: None,
             register: None,
             message: if is_en {
@@ -2604,75 +2809,9 @@ pub fn audit_ue_pak_conflicts(
         });
     }
 
-    // 5. Intra-category multiple active UE Pak mods (for non-virtual character categories)
-    let mut by_char: HashMap<String, Vec<usize>> = HashMap::new();
-    for (idx, m) in enabled_mods.iter().enumerate() {
-        if m.character_folder == VIRTUAL_UNCATEGORIZED_FOLDER {
-            continue;
-        }
-        if crate::roster::infer_character_kind(game_id, &m.character_folder, None, None) == "utility" {
-            continue;
-        }
-        by_char.entry(m.character_folder.clone()).or_default().push(idx);
-    }
-    let mut char_keys: Vec<String> = by_char.keys().cloned().collect();
-    char_keys.sort();
-    for char_folder in char_keys {
-        let indices = &by_char[&char_folder];
-        if indices.len() < 2 {
-            continue;
-        }
-        let all_already_exact = (0..indices.len()).all(|i| {
-            ((i + 1)..indices.len()).all(|j| {
-                let a = mod_key(&enabled_mods[indices[i]]);
-                let b = mod_key(&enabled_mods[indices[j]]);
-                exact_collision_pairs.contains(&if a < b { (a, b) } else { (b, a) })
-            })
-        });
-        if all_already_exact {
-            continue;
-        }
-        let locations: Vec<ConflictAuditModLocation> = indices
-            .iter()
-            .map(|&i| {
-                let m = &enabled_mods[i];
-                let first_rel = m.live_paks.first().map(|(r, _)| r.clone()).unwrap_or_default();
-                ConflictAuditModLocation {
-                    character_folder: m.character_folder.clone(),
-                    folder_name: m.folder_name.clone(),
-                    name: m.folder_name.clone(),
-                    file: first_rel,
-                    line: 0,
-                    section: None,
-                    snippet: None,
-                    unguarded: None,
-                }
-            })
-            .collect();
-        items.push(GameConflictAuditItem {
-            id: next_id("catmulti"),
-            severity: "warning".to_string(),
-            category: "pak-category-multi".to_string(),
-            scope: Some("intra-character".to_string()),
-            hotkey: None,
-            register: None,
-            message: if is_en {
-                format!("{} active UE Pak mods enabled under {char_folder}", indices.len())
-            } else {
-                format!("「{char_folder}」下同时启用了 {} 个 UE Pak Mod", indices.len())
-            },
-            detail: Some(if is_en {
-                "Multiple active packs for the same character may silently overwrite each other's assets depending on load order.".to_string()
-            } else {
-                "同一角色启用多个 Pak 可能会按加载顺序静默覆盖贴图或模型资产，建议确认是否需要同时开启。".to_string()
-            }),
-            hash: None,
-            filter_index: None,
-            locations,
-        });
-    }
-
-    // 6. Layer 2: Unencrypted `.pak` overlapping asset path collision (consolidated per mod group)
+    // 5. Layer 2: Unencrypted `.pak` & enabled UE5 IoStore `.utoc` overlapping asset path collision
+    // (consolidated per mod group; only live `.pak` files are inspected, never `.pak.disabled`).
+    let mut strong_collision_pairs: HashSet<(String, String)> = exact_collision_pairs.clone();
     let mut asset_owners: HashMap<String, (String, Vec<(usize, String)>)> = HashMap::new();
     for (idx, m) in enabled_mods.iter().enumerate() {
         for (rel, abs_path) in &m.live_paks {
@@ -2684,6 +2823,28 @@ pub fn audit_ue_pak_conflicts(
                         .or_insert_with(|| (asset_path, Vec::new()));
                     if !entry.1.iter().any(|(other_idx, _)| *other_idx == idx) {
                         entry.1.push((idx, rel.clone()));
+                    }
+                }
+            }
+            let utoc_path = abs_path.with_extension("utoc");
+            if utoc_path.is_file() {
+                if let Some(index) = parse_utoc_index(&utoc_path) {
+                    for (asset_rel, _chunk_idx) in index.files {
+                        let lower = asset_rel.to_ascii_lowercase();
+                        if !lower.ends_with(".uasset") && !lower.ends_with(".umap") {
+                            continue;
+                        }
+                        let norm = normalize_ue_asset_path(&index.mount_point, &asset_rel);
+                        if norm.is_empty() {
+                            continue;
+                        }
+                        let key = norm.to_ascii_lowercase();
+                        let entry = asset_owners
+                            .entry(key)
+                            .or_insert_with(|| (norm, Vec::new()));
+                        if !entry.1.iter().any(|(other_idx, _)| *other_idx == idx) {
+                            entry.1.push((idx, rel.clone()));
+                        }
                     }
                 }
             }
@@ -2711,17 +2872,29 @@ pub fn audit_ue_pak_conflicts(
             .or_default()
             .push(display_path);
     }
-    for (indices, mut paths) in grouped_asset_conflicts {
+    let mut asset_group_keys: Vec<Vec<usize>> = grouped_asset_conflicts.keys().cloned().collect();
+    asset_group_keys.sort();
+    for indices in asset_group_keys {
+        let Some(paths) = grouped_asset_conflicts.get_mut(&indices) else {
+            continue;
+        };
         paths.sort();
+        for i in 0..indices.len() {
+            for j in (i + 1)..indices.len() {
+                let a = mod_key(&enabled_mods[indices[i]]);
+                let b = mod_key(&enabled_mods[indices[j]]);
+                strong_collision_pairs.insert(if a < b { (a, b) } else { (b, a) });
+            }
+        }
         let sample = paths.iter().take(3).cloned().collect::<Vec<_>>().join(", ");
         let chars: HashSet<&str> = indices
             .iter()
             .map(|&i| enabled_mods[i].character_folder.as_str())
             .collect();
-        let scope = if chars.len() == 1 {
-            "intra-character"
+        let scope = if chars.len() == 1 && !chars.contains(VIRTUAL_UNCATEGORIZED_FOLDER) {
+            "intra"
         } else {
-            "cross-character"
+            "cross"
         };
         let locations: Vec<ConflictAuditModLocation> = indices
             .iter()
@@ -2771,14 +2944,367 @@ pub fn audit_ue_pak_conflicts(
         });
     }
 
-    // 7. Win64 manual proxy DLL conflict
+    // 6. Intra-category multiple active UE Pak mods (for non-virtual character categories)
+    let mut by_char: HashMap<String, Vec<usize>> = HashMap::new();
+    for (idx, m) in enabled_mods.iter().enumerate() {
+        if m.character_folder == VIRTUAL_UNCATEGORIZED_FOLDER {
+            continue;
+        }
+        if crate::roster::infer_character_kind(game_id, &m.character_folder, None, None) == "utility" {
+            continue;
+        }
+        by_char.entry(m.character_folder.clone()).or_default().push(idx);
+    }
+    let mut char_keys: Vec<String> = by_char.keys().cloned().collect();
+    char_keys.sort();
+    for char_folder in char_keys {
+        let indices = &by_char[&char_folder];
+        if indices.len() < 2 {
+            continue;
+        }
+        let all_already_strong = (0..indices.len()).all(|i| {
+            ((i + 1)..indices.len()).all(|j| {
+                let a = mod_key(&enabled_mods[indices[i]]);
+                let b = mod_key(&enabled_mods[indices[j]]);
+                strong_collision_pairs.contains(&if a < b { (a, b) } else { (b, a) })
+            })
+        });
+        if all_already_strong {
+            continue;
+        }
+        let locations: Vec<ConflictAuditModLocation> = indices
+            .iter()
+            .map(|&i| {
+                let m = &enabled_mods[i];
+                let first_rel = m.live_paks.first().map(|(r, _)| r.clone()).unwrap_or_default();
+                ConflictAuditModLocation {
+                    character_folder: m.character_folder.clone(),
+                    folder_name: m.folder_name.clone(),
+                    name: m.folder_name.clone(),
+                    file: first_rel,
+                    line: 0,
+                    section: None,
+                    snippet: None,
+                    unguarded: None,
+                }
+            })
+            .collect();
+        items.push(GameConflictAuditItem {
+            id: next_id("catmulti"),
+            severity: "warning".to_string(),
+            category: "pak-category-multi".to_string(),
+            scope: Some("intra".to_string()),
+            hotkey: None,
+            register: None,
+            message: if is_en {
+                format!("{} active UE Pak mods enabled under {char_folder}", indices.len())
+            } else {
+                format!("「{char_folder}」下同时启用了 {} 个 UE Pak Mod", indices.len())
+            },
+            detail: Some(if is_en {
+                "Multiple active packs for the same character may silently overwrite each other's assets depending on load order.".to_string()
+            } else {
+                "同一角色启用多个 Pak 可能会按加载顺序静默覆盖贴图或模型资产，建议确认是否需要同时开启。".to_string()
+            }),
+            hash: None,
+            filter_index: None,
+            locations,
+        });
+    }
+
+    // 7. Exact SPF.asi vs Aurora addon overlap check (anti-dithering & hide-uid)
+    let resolve_aurora_addon = |key: &str| -> bool {
+        if let Some(&val) = plugin_ctx.aurora_addons.get(key) {
+            return val;
+        }
+        if let Some(env) = &environment {
+            if let Some(a) = env.aurora_addons.iter().find(|a| a.key == key) {
+                return a.enabled;
+            }
+        }
+        false
+    };
+    let aurora_csn_rem = resolve_aurora_addon("csn_rem");
+    let aurora_uid_rem = resolve_aurora_addon("uid_rem");
+    let aurora_rshd = resolve_aurora_addon("rshd");
+    let aurora_optsc = resolve_aurora_addon("optsc");
+
+    let spf_via_aurora = (plugin_ctx.aurora_custom_addons_toggled
+        && plugin_ctx
+            .aurora_custom_addons
+            .iter()
+            .any(|s| is_spf_plugin_name(s)))
+        || plugin_ctx
+            .aurora_injected_plugins
+            .iter()
+            .any(|s| is_spf_plugin_name(s));
+    let spf_via_win64 = plugin_ctx
+        .win64_dir
+        .as_deref()
+        .map(|w64| {
+            dir_contains_spf_plugin(w64)
+                || dir_contains_spf_plugin(&w64.join("Plugins"))
+                || dir_contains_spf_plugin(&w64.join("scripts"))
+        })
+        .unwrap_or(false);
+    let spf_active = spf_via_aurora || spf_via_win64;
+
+    if spf_active {
+        let spf_ini_path = find_spf_ini(mods_path, plugin_ctx.win64_dir.as_deref());
+        let spf_cfg = spf_ini_path
+            .as_deref()
+            .and_then(parse_spf_runtime_ini)
+            .unwrap_or_default();
+        if spf_cfg.disable_camera_fade && aurora_csn_rem {
+            items.push(GameConflictAuditItem {
+                id: next_id("spf-dither"),
+                severity: "warning".to_string(),
+                category: "ue-plugin-overlap".to_string(),
+                scope: Some("env".to_string()),
+                hotkey: None,
+                register: None,
+                message: if is_en {
+                    "Duplicate anti-dithering active: SPF.asi and Aurora (Censorship Remover)".to_string()
+                } else {
+                    "反虚化功能重复启用：SPF.asi 与 Aurora（反虚化）同时开启".to_string()
+                },
+                detail: Some(if is_en {
+                    "Both SPF ([Runtime] disable_camera_fade = true) and Aurora (csn_rem) are enabled. Disable one side (either in Aurora Addons or in _SPF/spf.ini) to avoid hook conflicts.".to_string()
+                } else {
+                    "SPF（[Runtime] disable_camera_fade = true）与 Aurora 反虚化（csn_rem）同时开启，建议关闭其中一侧（在 Aurora 附加组件关闭，或在 _SPF/spf.ini 中设为 false）。".to_string()
+                }),
+                hash: None,
+                filter_index: None,
+                locations: Vec::new(),
+            });
+        }
+        if spf_cfg.hide_uid && aurora_uid_rem {
+            items.push(GameConflictAuditItem {
+                id: next_id("spf-uid"),
+                severity: "warning".to_string(),
+                category: "ue-plugin-overlap".to_string(),
+                scope: Some("env".to_string()),
+                hotkey: None,
+                register: None,
+                message: if is_en {
+                    "Duplicate Hide UID active: SPF.asi and Aurora (Hide UID)".to_string()
+                } else {
+                    "隐藏 UID 功能重复启用：SPF.asi 与 Aurora（隐藏 UID）同时开启".to_string()
+                },
+                detail: Some(if is_en {
+                    "Both SPF ([Runtime] hide_uid = true) and Aurora (uid_rem) are enabled. Disable one side (either in Aurora Addons or in _SPF/spf.ini) to avoid redundant patching.".to_string()
+                } else {
+                    "SPF（[Runtime] hide_uid = true）与 Aurora 隐藏 UID（uid_rem）同时开启，建议关闭其中一侧（在 Aurora 附加组件关闭，或在 _SPF/spf.ini 中设为 false）。".to_string()
+                }),
+                hash: None,
+                filter_index: None,
+                locations: Vec::new(),
+            });
+        }
+    }
+
+    // 8. Generic functional-bucket overlap heuristic across Aurora addons,
+    // active custom addons / injected plugins, manual Win64 ASI/DLLs, and enabled Pak mods.
+    struct BucketSource {
+        id: String,
+        label: String,
+        mod_loc: Option<ConflictAuditModLocation>,
+    }
+    let mut bucket_sources: HashMap<&'static str, Vec<BucketSource>> = HashMap::new();
+    let mut push_bucket = |bucket: &'static str, id: String, label: String, mod_loc: Option<ConflictAuditModLocation>| {
+        let list = bucket_sources.entry(bucket).or_default();
+        if !list.iter().any(|s| s.id == id) {
+            list.push(BucketSource { id, label, mod_loc });
+        }
+    };
+
+    if aurora_csn_rem {
+        push_bucket(
+            "anti-dithering",
+            "aurora:csn_rem".to_string(),
+            if is_en {
+                "Aurora: Censorship Remover (csn_rem)".to_string()
+            } else {
+                "Aurora：反虚化 (csn_rem)".to_string()
+            },
+            None,
+        );
+    }
+    if aurora_uid_rem {
+        push_bucket(
+            "hide-uid",
+            "aurora:uid_rem".to_string(),
+            if is_en {
+                "Aurora: Hide UID (uid_rem)".to_string()
+            } else {
+                "Aurora：隐藏 UID (uid_rem)".to_string()
+            },
+            None,
+        );
+    }
+    if aurora_rshd {
+        push_bucket(
+            "reshade",
+            "aurora:rshd".to_string(),
+            "Aurora: ReShade (rshd)".to_string(),
+            None,
+        );
+    }
+    if aurora_optsc {
+        push_bucket(
+            "upscaler",
+            "aurora:optsc".to_string(),
+            "Aurora: OptiScaler (optsc)".to_string(),
+            None,
+        );
+    }
+
+    let custom_iter = if plugin_ctx.aurora_custom_addons_toggled {
+        plugin_ctx.aurora_custom_addons.as_slice()
+    } else {
+        &[]
+    };
+    for raw in custom_iter.iter().chain(plugin_ctx.aurora_injected_plugins.iter()) {
+        if is_spf_plugin_name(raw) {
+            continue;
+        }
+        let base_name = raw.rsplit(['/', '\\']).next().unwrap_or(raw).trim();
+        let lower = base_name.to_ascii_lowercase();
+        for bucket in classify_functional_buckets(base_name, true) {
+            push_bucket(
+                bucket,
+                format!("plugin:{lower}"),
+                base_name.to_string(),
+                None,
+            );
+        }
+    }
+
+    if let Some(w64) = plugin_ctx.win64_dir.as_deref() {
+        for scan_dir in [w64.to_path_buf(), w64.join("Plugins"), w64.join("scripts")] {
+            let Ok(entries) = fs::read_dir(&scan_dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                if !entry.path().is_file() {
+                    continue;
+                }
+                let Some(fname) = entry.file_name().to_str().map(str::to_string) else {
+                    continue;
+                };
+                let lower = fname.to_ascii_lowercase();
+                if (!lower.ends_with(".asi") && !lower.ends_with(".dll"))
+                    || lower.starts_with("everlight")
+                    || lower == "dbghelp.dll"
+                    || is_spf_plugin_name(&lower)
+                {
+                    continue;
+                }
+                for bucket in classify_functional_buckets(&fname, true) {
+                    push_bucket(
+                        bucket,
+                        format!("plugin:{lower}"),
+                        fname.clone(),
+                        None,
+                    );
+                }
+            }
+        }
+    }
+
+    for m in &enabled_mods {
+        let mut matched_buckets: HashSet<&'static str> = HashSet::new();
+        for b in classify_functional_buckets(&m.folder_name, false) {
+            matched_buckets.insert(b);
+        }
+        for (rel, _) in &m.live_paks {
+            if let Some(stem) = Path::new(rel).file_stem().and_then(|s| s.to_str()) {
+                for b in classify_functional_buckets(stem, false) {
+                    matched_buckets.insert(b);
+                }
+            }
+        }
+        if matched_buckets.is_empty() {
+            continue;
+        }
+        let first_rel = m.live_paks.first().map(|(r, _)| r.clone()).unwrap_or_default();
+        let loc = ConflictAuditModLocation {
+            character_folder: m.character_folder.clone(),
+            folder_name: m.folder_name.clone(),
+            name: m.folder_name.clone(),
+            file: first_rel,
+            line: 0,
+            section: None,
+            snippet: None,
+            unguarded: None,
+        };
+        for bucket in matched_buckets {
+            push_bucket(
+                bucket,
+                format!("mod:{}/{}", m.character_folder.to_ascii_lowercase(), m.folder_name.to_ascii_lowercase()),
+                m.folder_name.clone(),
+                Some(loc.clone()),
+            );
+        }
+    }
+
+    for bucket in ["anti-dithering", "hide-uid", "reshade", "upscaler"] {
+        let Some(sources) = bucket_sources.get(bucket) else {
+            continue;
+        };
+        if sources.len() < 2 {
+            continue;
+        }
+        let bucket_label = match (bucket, is_en) {
+            ("anti-dithering", true) => "anti-dithering",
+            ("anti-dithering", false) => "反虚化",
+            ("hide-uid", true) => "Hide UID",
+            ("hide-uid", false) => "隐藏 UID",
+            ("reshade", _) => "ReShade",
+            ("upscaler", _) => "OptiScaler / Upscaler",
+            _ => bucket,
+        };
+        let names = sources
+            .iter()
+            .map(|s| s.label.as_str())
+            .collect::<Vec<_>>()
+            .join(if is_en { ", " } else { "、" });
+        let locations: Vec<ConflictAuditModLocation> = sources
+            .iter()
+            .filter_map(|s| s.mod_loc.clone())
+            .collect();
+        let bucket_scope = if locations.is_empty() { "env" } else { "cross" };
+        items.push(GameConflictAuditItem {
+            id: next_id(&format!("bucket-{bucket}")),
+            severity: "warning".to_string(),
+            category: "ue-plugin-overlap".to_string(),
+            scope: Some(bucket_scope.to_string()),
+            hotkey: None,
+            register: None,
+            message: if is_en {
+                format!("Possible overlapping {bucket_label} sources ({}): {names}", sources.len())
+            } else {
+                format!("检测到疑似重复的{bucket_label}功能（{} 处）：{names}", sources.len())
+            },
+            detail: Some(if is_en {
+                "Heuristic check based on active Aurora addons, plugins, and enabled Pak names. Keep only one active implementation per feature to reduce visual glitches or hook conflicts.".to_string()
+            } else {
+                "基于已启用的 Aurora 附加组件、原生插件及 Pak 名称启发式识别；同一功能建议仅保留一个生效项，避免渲染异常或 Hook 冲突。".to_string()
+            }),
+            hash: None,
+            filter_index: None,
+            locations,
+        });
+    }
+
+    // 9. Win64 manual proxy DLL conflict
     if let Some(env) = &environment {
         if !env.conflicting_win64_files.is_empty() {
             items.push(GameConflictAuditItem {
                 id: next_id("win64"),
                 severity: "high".to_string(),
                 category: "ue-env-conflict".to_string(),
-                scope: Some("cross-character".to_string()),
+                scope: Some("env".to_string()),
                 hotkey: None,
                 register: None,
                 message: if is_en {
@@ -2800,6 +3326,107 @@ pub fn audit_ue_pak_conflicts(
                 hash: None,
                 filter_index: None,
                 locations: Vec::new(),
+            });
+        }
+    }
+
+    // 10. UE Pak hotkey collision audit (authoritative SPF `mod.ini`, fallback to `.utoc` blueprint extraction)
+    let mut hotkey_owners: HashMap<String, (String, Vec<(usize, ModHotkey)>)> = HashMap::new();
+    for (idx, m) in enabled_mods.iter().enumerate() {
+        let (spf_hotkeys, _, _) = parse_spf_mod_ini(&m.mod_dir);
+        let hotkeys = if !spf_hotkeys.is_empty() {
+            spf_hotkeys
+        } else {
+            extract_ue_pak_hotkeys(&m.mod_dir)
+        };
+        for hk in hotkeys {
+            if hk.hint_kind.as_deref() == Some("modifier-hold") {
+                continue;
+            }
+            let norm = hk.key.trim().to_ascii_lowercase();
+            if norm.is_empty() {
+                continue;
+            }
+            let entry = hotkey_owners
+                .entry(norm)
+                .or_insert_with(|| (hk.key.trim().to_string(), Vec::new()));
+            if !entry.1.iter().any(|(other_idx, _)| *other_idx == idx) {
+                entry.1.push((idx, hk));
+            }
+        }
+    }
+    let mut hk_keys: Vec<String> = hotkey_owners.keys().cloned().collect();
+    hk_keys.sort();
+    for hk_norm in hk_keys {
+        let (display_key, entries) = &hotkey_owners[&hk_norm];
+        if entries.len() < 2 {
+            continue;
+        }
+        let chars: HashSet<&str> = entries
+            .iter()
+            .map(|(i, _)| enabled_mods[*i].character_folder.as_str())
+            .collect();
+        let is_intra = chars.len() == 1 && !chars.contains(VIRTUAL_UNCATEGORIZED_FOLDER);
+        let locations: Vec<ConflictAuditModLocation> = entries
+            .iter()
+            .map(|(i, hk)| {
+                let m = &enabled_mods[*i];
+                let fallback_rel = m.live_paks.first().map(|(r, _)| r.clone()).unwrap_or_default();
+                ConflictAuditModLocation {
+                    character_folder: m.character_folder.clone(),
+                    folder_name: m.folder_name.clone(),
+                    name: m.folder_name.clone(),
+                    file: hk.source_file.clone().unwrap_or(fallback_rel),
+                    line: hk.line.unwrap_or(0),
+                    section: Some(hk.section.clone()),
+                    snippet: None,
+                    unguarded: Some(is_intra),
+                }
+            })
+            .collect();
+        if is_intra {
+            items.push(GameConflictAuditItem {
+                id: next_id("hotkey"),
+                severity: "warning".to_string(),
+                category: "hotkey-collision".to_string(),
+                scope: Some("intra".to_string()),
+                hotkey: Some(display_key.clone()),
+                register: None,
+                message: if is_en {
+                    format!("Same-character UE hotkey conflict: {display_key} ({} mods)", entries.len())
+                } else {
+                    format!("同角色 UE 热键冲突：{display_key}（涉及 {} 个 Mod）", entries.len())
+                },
+                detail: Some(if is_en {
+                    "Multiple enabled UE Pak mods for this character bind the same key (via SPF mod.ini or Blueprint) and may trigger together.".to_string()
+                } else {
+                    "同一角色下多个已启用的 UE Pak Mod 绑定了相同按键（来自 SPF mod.ini 或蓝图），游戏内按键时可能同时触发。".to_string()
+                }),
+                hash: None,
+                filter_index: None,
+                locations,
+            });
+        } else {
+            items.push(GameConflictAuditItem {
+                id: next_id("hotkey"),
+                severity: "info".to_string(),
+                category: "hotkey-collision".to_string(),
+                scope: Some("cross".to_string()),
+                hotkey: Some(display_key.clone()),
+                register: None,
+                message: if is_en {
+                    format!("Cross-character UE hotkey reuse: {display_key} ({} mods)", entries.len())
+                } else {
+                    format!("跨角色 UE 热键复用：{display_key}（涉及 {} 个 Mod）", entries.len())
+                },
+                detail: Some(if is_en {
+                    "Multiple UE mods across characters share this key; usually harmless unless affected characters are active simultaneously.".to_string()
+                } else {
+                    "多个不同角色的 UE Mod 共用了相同按键；通常仅在对应角色同时激活时才可能互相触发。".to_string()
+                }),
+                hash: None,
+                filter_index: None,
+                locations,
             });
         }
     }
@@ -3203,7 +3830,7 @@ mod tests {
         assert!(report
             .items
             .iter()
-            .any(|i| i.category == "pak-filename-collision" && i.severity == "high" && i.scope.as_deref() == Some("cross-character")));
+            .any(|i| i.category == "pak-filename-collision" && i.severity == "high" && i.scope.as_deref() == Some("cross")));
         assert!(report
             .items
             .iter()
@@ -3215,7 +3842,7 @@ mod tests {
         assert!(report
             .items
             .iter()
-            .any(|i| i.category == "pak-category-multi" && i.severity == "warning" && i.scope.as_deref() == Some("intra-character")));
+            .any(|i| i.category == "pak-category-multi" && i.severity == "warning" && i.scope.as_deref() == Some("intra")));
         assert!(report
             .items
             .iter()
@@ -3532,6 +4159,286 @@ mod tests {
             Some("1.2.0")
         );
         assert_eq!(details.ini_files, vec!["mod.ini"]);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn audits_utoc_overlapping_uasset_paths_and_ignores_disabled_paks() {
+        let root = make_temp_dir("utoc-overlap");
+        let mods_dir = root.join("AuroraMods");
+        let mod_a = mods_dir.join("Hero").join("SkinA");
+        let mod_b = mods_dir.join("Hero").join("SkinB");
+        let mod_c = mods_dir.join("Hero").join("SkinC_Disabled");
+
+        let dummy_asset = build_synthetic_zen_asset(&["Texture2D"]);
+        write_synthetic_utoc_ucas(
+            &mod_a,
+            "SkinA_100_P",
+            &[
+                ("SK_Hero.uasset", dummy_asset.clone()),
+                ("SK_Hero.ubulk", vec![0u8; 32]),
+            ],
+        );
+        write_synthetic_utoc_ucas(
+            &mod_b,
+            "SkinB_100_P",
+            &[
+                ("SK_Hero.uasset", dummy_asset.clone()),
+                ("SK_Hero.ubulk", vec![0u8; 32]),
+            ],
+        );
+        write_synthetic_utoc_ucas(
+            &mod_c,
+            "SkinC_100_P",
+            &[("SK_Hero.uasset", dummy_asset)],
+        );
+        // Disable Mod C using Aurora's `.pak` -> `.pak.disabled` suffix; `.utoc` remains on disk.
+        fs::rename(
+            mod_c.join("SkinC_100_P.pak"),
+            mod_c.join("SkinC_100_P.pak.disabled"),
+        )
+        .unwrap();
+
+        let report = audit_ue_pak_conflicts_with_context(
+            "silver-palace",
+            &mods_dir,
+            &[],
+            None,
+            &UePluginAuditContext::default(),
+            false,
+        );
+        assert_eq!(report.scanned_mods, 2);
+        let asset_hits: Vec<_> = report
+            .items
+            .iter()
+            .filter(|i| i.category == "pak-asset-collision")
+            .collect();
+        assert_eq!(asset_hits.len(), 1);
+        assert_eq!(asset_hits[0].severity, "high");
+        assert_eq!(asset_hits[0].locations.len(), 2);
+        assert!(asset_hits[0]
+            .locations
+            .iter()
+            .all(|l| l.folder_name != "SkinC_Disabled"));
+        assert!(asset_hits[0]
+            .detail
+            .as_deref()
+            .unwrap_or("")
+            .contains("SK_Hero.uasset"));
+        assert!(!report
+            .items
+            .iter()
+            .any(|i| i.category == "pak-category-multi"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn audits_spf_vs_aurora_addon_overlaps_without_false_positives() {
+        let root = make_temp_dir("spf-overlap");
+        let mods_dir = root.join("AuroraMods");
+        let spf_dir = mods_dir.join("_SPF");
+        fs::create_dir_all(&spf_dir).unwrap();
+        let spf_ini = spf_dir.join("spf.ini");
+
+        // Case 1: SPF active, both flags true in spf.ini, Aurora csn_rem=true & uid_rem=false -> ONLY anti-dithering
+        fs::write(
+            &spf_ini,
+            "[Runtime]\r\ndisable_camera_fade = true\r\nhide_uid = true\r\n",
+        )
+        .unwrap();
+        let mut addons = HashMap::new();
+        addons.insert("csn_rem".to_string(), true);
+        addons.insert("uid_rem".to_string(), false);
+        let ctx_active = UePluginAuditContext {
+            win64_dir: None,
+            aurora_addons: addons.clone(),
+            aurora_custom_addons: vec!["D:\\Plugins\\SPF.asi".to_string()],
+            aurora_custom_addons_toggled: true,
+            aurora_injected_plugins: Vec::new(),
+        };
+        let r1 = audit_ue_pak_conflicts_with_context(
+            "silver-palace",
+            &mods_dir,
+            &[],
+            None,
+            &ctx_active,
+            true,
+        );
+        assert_eq!(r1.scanned_mods, 0, "_SPF must be ignored by scanner");
+        let ov1: Vec<_> = r1
+            .items
+            .iter()
+            .filter(|i| i.category == "ue-plugin-overlap")
+            .collect();
+        assert_eq!(ov1.len(), 1);
+        assert!(ov1[0].message.contains("anti-dithering"));
+
+        // Case 2: spf.ini disables both flags -> zero warnings
+        fs::write(
+            &spf_ini,
+            "[Runtime]\r\ndisable_camera_fade = false\r\nhide_uid = false\r\n",
+        )
+        .unwrap();
+        let r2 = audit_ue_pak_conflicts_with_context(
+            "silver-palace",
+            &mods_dir,
+            &[],
+            None,
+            &ctx_active,
+            true,
+        );
+        assert!(!r2.items.iter().any(|i| i.category == "ue-plugin-overlap"));
+
+        // Case 3: custom_addons_toggled=false and no SPF.asi in Win64 -> zero warnings
+        fs::write(
+            &spf_ini,
+            "[Runtime]\r\ndisable_camera_fade = true\r\nhide_uid = true\r\n",
+        )
+        .unwrap();
+        let ctx_off = UePluginAuditContext {
+            aurora_custom_addons_toggled: false,
+            ..ctx_active
+        };
+        let r3 = audit_ue_pak_conflicts_with_context(
+            "silver-palace",
+            &mods_dir,
+            &[],
+            None,
+            &ctx_off,
+            true,
+        );
+        assert!(!r3.items.iter().any(|i| i.category == "ue-plugin-overlap"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn audits_generic_functional_bucket_overlaps() {
+        let root = make_temp_dir("bucket-overlap");
+        let mods_dir = root.join("AuroraMods");
+        let win64_dir = root.join("Win64");
+        fs::create_dir_all(&win64_dir).unwrap();
+        fs::create_dir_all(mods_dir.join("_SPF")).unwrap();
+        fs::write(mods_dir.join("_SPF").join("spf.ini"), "[Runtime]\r\n").unwrap();
+
+        // Enabled UE Pak mod named with NoFade keyword + manual sp-greendamn.asi + Aurora csn_rem=true
+        write_trio(&mods_dir.join("NoFade_Camera_Mod"), "NoFade_Camera_P", false);
+        fs::write(win64_dir.join("sp-greendamn.asi"), b"stub").unwrap();
+        // Aurora rshd=true + manual dxgi.dll
+        fs::write(win64_dir.join("dxgi.dll"), b"stub").unwrap();
+
+        let mut addons = HashMap::new();
+        addons.insert("csn_rem".to_string(), true);
+        addons.insert("rshd".to_string(), true);
+        let ctx = UePluginAuditContext {
+            win64_dir: Some(win64_dir),
+            aurora_addons: addons,
+            aurora_custom_addons: Vec::new(),
+            aurora_custom_addons_toggled: false,
+            aurora_injected_plugins: Vec::new(),
+        };
+
+        let report = audit_ue_pak_conflicts_with_context(
+            "silver-palace",
+            &mods_dir,
+            &[],
+            None,
+            &ctx,
+            false,
+        );
+        assert_eq!(report.scanned_mods, 1, "_SPF must be ignored");
+        let overlaps: Vec<_> = report
+            .items
+            .iter()
+            .filter(|i| i.category == "ue-plugin-overlap")
+            .collect();
+        assert_eq!(overlaps.len(), 2);
+        let dither = overlaps
+            .iter()
+            .find(|i| i.message.contains("反虚化"))
+            .expect("anti-dithering overlap");
+        assert!(dither.message.contains("sp-greendamn.asi"));
+        assert!(dither.message.contains("NoFade_Camera_Mod"));
+        assert_eq!(dither.locations.len(), 1);
+        assert_eq!(dither.locations[0].folder_name, "NoFade_Camera_Mod");
+        assert!(overlaps.iter().any(|i| i.message.contains("ReShade")));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn audits_ue_pak_hotkey_collisions_intra_and_cross_and_uses_standard_scopes() {
+        let root = make_temp_dir("ue-hotkeys-audit");
+        let mods_dir = root.join("AuroraMods");
+
+        // Same-character NumPad1 conflict under 阿芙 (SPF mod.ini) + bare LeftAlt ignored
+        let alf_a = mods_dir.join("AU GRP - 阿芙").join("Alf_A");
+        let alf_b = mods_dir.join("AU GRP - 阿芙").join("Alf_B");
+        write_trio(&alf_a, "Alf_A_100_P", false);
+        write_trio(&alf_b, "Alf_B_100_P", false);
+        fs::write(
+            alf_a.join("mod.ini"),
+            "[Mod]\r\nformat=1\r\n[T1]\r\nkey=NumPad1\r\n[T2]\r\nkey=LeftAlt\r\n",
+        )
+        .unwrap();
+        fs::write(
+            alf_b.join("mod.ini"),
+            "[Mod]\r\nformat=1\r\n[T1]\r\nkey=NumPad1\r\n[T2]\r\nkey=LeftAlt\r\n",
+        )
+        .unwrap();
+
+        // Cross-character `/` reuse via UE5 .utoc Blueprint hotkeys (菲斯 vs 穆宁)
+        let feys = mods_dir.join("AU GRP - 菲斯").join("Feys_Slash");
+        let munin = mods_dir.join("AU GRP - 穆宁").join("Munin_Slash");
+        let bp_slash = build_synthetic_zen_asset(&["WasInputKeyJustPressed", "Slash", "LeftAlt"]);
+        write_synthetic_utoc_ucas(&feys, "Feys_100_P", &[("BP_Feys.uasset", bp_slash.clone())]);
+        write_synthetic_utoc_ucas(&munin, "Munin_100_P", &[("BP_Munin.uasset", bp_slash)]);
+
+        let report = audit_ue_pak_conflicts_with_context(
+            "silver-palace",
+            &mods_dir,
+            &[],
+            None,
+            &UePluginAuditContext::default(),
+            false,
+        );
+
+        // Every emitted scope must be strictly standardized to intra / cross / env.
+        for item in &report.items {
+            assert!(
+                matches!(item.scope.as_deref(), Some("intra" | "cross" | "env")),
+                "unexpected scope {:?} on item {}",
+                item.scope,
+                item.id
+            );
+        }
+
+        let hk_items: Vec<_> = report
+            .items
+            .iter()
+            .filter(|i| i.category == "hotkey-collision")
+            .collect();
+        // Only NumPad1 (intra warning) and / (cross info); LeftAlt modifier-hold must be ignored.
+        assert_eq!(hk_items.len(), 2, "got: {hk_items:?}");
+
+        let intra_hk = hk_items
+            .iter()
+            .find(|i| i.hotkey.as_deref() == Some("NumPad1"))
+            .expect("intra NumPad1 hotkey conflict");
+        assert_eq!(intra_hk.severity, "warning");
+        assert_eq!(intra_hk.scope.as_deref(), Some("intra"));
+        assert_eq!(intra_hk.locations.len(), 2);
+        assert!(intra_hk.locations.iter().all(|l| l.file == "mod.ini"));
+
+        let cross_hk = hk_items
+            .iter()
+            .find(|i| i.hotkey.as_deref() == Some("/"))
+            .expect("cross / hotkey reuse");
+        assert_eq!(cross_hk.severity, "info");
+        assert_eq!(cross_hk.scope.as_deref(), Some("cross"));
+        assert_eq!(cross_hk.locations.len(), 2);
 
         let _ = fs::remove_dir_all(&root);
     }

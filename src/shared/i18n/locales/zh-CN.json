@@ -176,7 +176,17 @@
     "utilityDesc": "功能 Mod 目录用于存放不属于某个角色的通用 Mod；管理方式和角色一样。",
     "autoCategorizeBtn": "按角色智能归类",
     "autoCategorizeSuccess": "已智能归类 {moved} 个 Mod（跳过 {skipped} 个未匹配项）",
-    "autoCategorizeNone": "没有匹配到已知角色的未归类 Mod"
+    "autoCategorizeNone": "没有匹配到已知角色的未归类 Mod",
+    "ueConflictBannerTitle": "检测到 {count} 项 UE Pak 冲突或风险提示",
+    "ueConflictBannerDesc": "当前分类下存在资产路径重叠、同名包、多包共存或热键冲突，点击展开详情或前往全局冲突审计查看。",
+    "ueConflictOpenAudit": "冲突审计",
+    "ueTagAssetOverlap": "资产重叠",
+    "ueTagDuplicatePak": "同名 Pak",
+    "ueTagChunkOverlap": "Chunk 冲突",
+    "ueTagLegacyLlc": "残留 .llc",
+    "ueTagHotkeyConflict": "热键冲突",
+    "ueTagPluginOverlap": "功能重叠",
+    "ueTagMultiPak": "多 Pak 共存"
   },
   "common": {
     "all": "全部",
@@ -830,6 +840,7 @@
       "reinstallBtn": "重装当前最新版",
       "reinstallBtnVersion": "重装当前最新版 (v{version})",
       "reinstallStableBtn": "重装最新正式版 (v{version})",
+      "reinstallPrereleaseBtn": "重装最新预发布版 (v{version})",
       "reinstallTooltip": "从当前更新池重新下载并覆盖安装 v{version}",
       "reinstalledSuccessDesc": "已重新下载并原地覆写 ModDeck v{version}。",
       "reinstalledSuccessTitle": "已重装 ModDeck v{version}",

@@ -2641,10 +2641,16 @@ export function SettingsView({
                 </button>
               ) : updateResult?.ok && !updateResult.hasUpdate && (updateResult.mirroredAssetUrl || updateResult.assetUrl) ? (() => {
                 const targetVersion = updateResult.latestVersion || updateResult.currentVersion
-                const isReinstallStableFromDev = Boolean(
+                const isDifferentFromCurrent = Boolean(
                   updateResult.latestVersion &&
                     updateResult.latestVersion !== updateResult.currentVersion
                 )
+                const isTargetPrerelease = Boolean(targetVersion && targetVersion.includes('-'))
+                const reinstallLabel = isDifferentFromCurrent
+                  ? isTargetPrerelease
+                    ? t('settings.about.reinstallPrereleaseBtn', { version: targetVersion })
+                    : t('settings.about.reinstallStableBtn', { version: targetVersion })
+                  : t('settings.about.reinstallBtnVersion', { version: targetVersion })
                 return (
                   <button
                     type="button"
@@ -2658,9 +2664,7 @@ export function SettingsView({
                     <Icon name="download" size={15} />
                     {installingUpdate
                       ? t('settings.about.installingUpdateBtn')
-                      : isReinstallStableFromDev
-                        ? t('settings.about.reinstallStableBtn', { version: targetVersion })
-                        : t('settings.about.reinstallBtnVersion', { version: targetVersion })}
+                      : reinstallLabel}
                   </button>
                 )
               })() : null}

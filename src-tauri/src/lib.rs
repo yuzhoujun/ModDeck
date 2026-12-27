@@ -3312,15 +3312,46 @@ fn audit_game_conflicts(state: State<'_, AppState>, game_id: String) -> GameConf
     let env = detect::check_environment_for_settings(&settings, Some(&game_id), is_en)
         .into_iter()
         .next();
-    let engine = get_game(&settings, &game_id)
-        .map(|g| games::effective_game_engine(&g, settings.games.get(&game_id)))
+    let game_def = get_game(&settings, &game_id);
+    let game_settings = settings.games.get(&game_id);
+    let engine = game_def
+        .as_ref()
+        .map(|g| games::effective_game_engine(g, game_settings))
         .unwrap_or(models::ENGINE_XXMI);
     if engine == models::ENGINE_UE_PAK {
-        return ue_pak::audit_ue_pak_conflicts(
+        let aurora_cfg = detect::read_aurora_config();
+        let aurora_key = game_def.as_ref().and_then(|g| g.aurora_game_key.as_deref());
+        let win64_dir = detect::infer_win64_dir_for_ue(
+            Path::new(&mods_path),
+            game_settings.and_then(|g| g.game_path.as_deref()),
+            aurora_key,
+        );
+        let aurora_game_cfg = aurora_key.and_then(|k| {
+            aurora_cfg
+                .as_ref()
+                .and_then(|c| c.games.get(&k.to_ascii_lowercase()))
+        });
+        let plugin_ctx = ue_pak::UePluginAuditContext {
+            win64_dir,
+            aurora_addons: aurora_game_cfg
+                .map(|g| g.addons.clone())
+                .unwrap_or_default(),
+            aurora_custom_addons: aurora_game_cfg
+                .map(|g| g.custom_addons.clone())
+                .unwrap_or_default(),
+            aurora_custom_addons_toggled: aurora_game_cfg
+                .map(|g| g.custom_addons_toggled)
+                .unwrap_or(false),
+            aurora_injected_plugins: aurora_game_cfg
+                .map(|g| g.injected_plugins.clone())
+                .unwrap_or_default(),
+        };
+        return ue_pak::audit_ue_pak_conflicts_with_context(
             &game_id,
             Path::new(&mods_path),
             &settings.ui.ignored_mod_dirs,
             env,
+            &plugin_ctx,
             is_en,
         );
     }

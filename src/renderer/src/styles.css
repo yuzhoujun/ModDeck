@@ -4011,6 +4011,15 @@ input[type='range'].setting-range::-webkit-slider-thumb:active {
   gap: 6px;
 }
 
+.conflict-banner.sev-high {
+  background: rgba(239, 68, 68, 0.08);
+  border-color: rgba(239, 68, 68, 0.34);
+}
+
+.conflict-banner.sev-high .conflict-banner-title {
+  color: #f87171;
+}
+
 .conflict-banner-head {
   display: flex;
   align-items: center;

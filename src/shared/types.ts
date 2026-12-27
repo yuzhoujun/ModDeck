@@ -616,6 +616,14 @@ export type AuditRuleCategory =
   | 'oversized-dds'
   | 'shader-fixes'
   | 'shader-cache'
+  | 'pak-asset-collision'
+  | 'pak-filename-collision'
+  | 'pak-missing-companions'
+  | 'pak-chunk-collision'
+  | 'pak-legacy-llc'
+  | 'pak-category-multi'
+  | 'ue-plugin-overlap'
+  | 'ue-env-conflict'
 
 export interface ConflictAuditModLocation {
   characterFolder: string

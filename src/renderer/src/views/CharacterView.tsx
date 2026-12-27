@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import type {
   CharacterHashConflict,
   CharacterInfo,
+  GameConflictAuditItem,
   GameDef,
   GameId,
   ModDetails,
@@ -50,6 +51,8 @@ export function CharacterView({
   currentCharacters = [],
   onMoveMod,
   onRefresh,
+  auditItems = [],
+  onOpenConflictAudit,
   onNotify
 }: {
   game: GameDef
@@ -82,6 +85,11 @@ export function CharacterView({
   onAutoCategorize?: () => Promise<void> | void
   onReorderMods: (folders: string[]) => void
   onRefresh: () => void
+  auditItems?: GameConflictAuditItem[]
+  onOpenConflictAudit?: (
+    characterFolder?: string,
+    category?: 'all' | 'render' | 'registers' | 'hotkeys'
+  ) => void
   onNotify?: (text: string, kind?: 'ok' | 'err' | 'info') => void
 }) {
   const [selectedName, setSelectedName] = useState<string | null>(null)
@@ -102,6 +110,46 @@ export function CharacterView({
   const conflictFolders = new Set<string>()
   for (const item of conflicts) {
     for (const m of item.mods) conflictFolders.add(m.folderName)
+  }
+
+  const ueAuditItems =
+    engine === 'ue-pak'
+      ? auditItems.filter((item) => item.severity === 'high' || item.severity === 'warning')
+      : []
+  const ueBannerHigh = ueAuditItems.some((item) => item.severity === 'high')
+  const ueConflictTagByFolder = new Map<
+    string,
+    { label: string; severity: 'high' | 'warning'; rank: number }
+  >()
+  if (engine === 'ue-pak') {
+    for (const item of ueAuditItems) {
+      let spec: { label: string; severity: 'high' | 'warning'; rank: number } | null = null
+      if (item.category === 'pak-asset-collision') {
+        spec = { label: t('character.ueTagAssetOverlap'), severity: 'high', rank: 1 }
+      } else if (item.category === 'pak-filename-collision') {
+        spec = { label: t('character.ueTagDuplicatePak'), severity: 'high', rank: 2 }
+      } else if (item.category === 'pak-missing-companions') {
+        spec = null
+      } else if (item.category === 'pak-chunk-collision') {
+        spec = { label: t('character.ueTagChunkOverlap'), severity: 'warning', rank: 3 }
+      } else if (item.category === 'pak-legacy-llc') {
+        spec = { label: t('character.ueTagLegacyLlc'), severity: 'warning', rank: 4 }
+      } else if (item.category === 'hotkey-collision') {
+        spec = { label: t('character.ueTagHotkeyConflict'), severity: 'warning', rank: 5 }
+      } else if (item.category === 'ue-plugin-overlap') {
+        spec = { label: t('character.ueTagPluginOverlap'), severity: 'warning', rank: 6 }
+      } else if (item.category === 'pak-category-multi') {
+        spec = { label: t('character.ueTagMultiPak'), severity: 'warning', rank: 7 }
+      }
+      if (!spec) continue
+      for (const loc of item.locations) {
+        if (loc.characterFolder !== character.folder) continue
+        const prev = ueConflictTagByFolder.get(loc.folderName)
+        if (!prev || spec.rank < prev.rank) {
+          ueConflictTagByFolder.set(loc.folderName, spec)
+        }
+      }
+    }
   }
 
   useEffect(() => {
@@ -419,13 +467,24 @@ export function CharacterView({
                       <Icon name="info" size={15} />
                       <span>{t('character.conflictBannerTitle', { count: conflicts.length })}</span>
                     </div>
-                    <button
-                      type="button"
-                      className="btn ghost tiny-btn"
-                      onClick={() => setConflictsExpanded(!conflictsExpanded)}
-                    >
-                      {conflictsExpanded ? t('character.conflictCollapse') : t('character.conflictExpand')}
-                    </button>
+                    <div className="actions" style={{ gap: '6px' }}>
+                      {onOpenConflictAudit ? (
+                        <button
+                          type="button"
+                          className="btn ghost tiny-btn"
+                          onClick={() => onOpenConflictAudit(character.folder, 'all')}
+                        >
+                          {t('character.ueConflictOpenAudit')}
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="btn ghost tiny-btn"
+                        onClick={() => setConflictsExpanded(!conflictsExpanded)}
+                      >
+                        {conflictsExpanded ? t('character.conflictCollapse') : t('character.conflictExpand')}
+                      </button>
+                    </div>
                   </div>
                   <div className="muted small">{t('character.conflictBannerDesc')}</div>
                   {conflictsExpanded ? (
@@ -456,6 +515,71 @@ export function CharacterView({
                   ) : null}
                 </div>
               ) : null}
+              {engine === 'ue-pak' && ueAuditItems.length > 0 ? (
+                <div className={`conflict-banner${ueBannerHigh ? ' sev-high' : ''}`}>
+                  <div className="conflict-banner-head">
+                    <div className="conflict-banner-title">
+                      <Icon name="info" size={15} />
+                      <span>{t('character.ueConflictBannerTitle', { count: ueAuditItems.length })}</span>
+                    </div>
+                    <div className="actions" style={{ gap: '6px' }}>
+                      {onOpenConflictAudit ? (
+                        <button
+                          type="button"
+                          className="btn ghost tiny-btn"
+                          onClick={() => onOpenConflictAudit(character.folder, 'all')}
+                        >
+                          {t('character.ueConflictOpenAudit')}
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="btn ghost tiny-btn"
+                        onClick={() => setConflictsExpanded(!conflictsExpanded)}
+                      >
+                        {conflictsExpanded ? t('character.conflictCollapse') : t('character.conflictExpand')}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="muted small">
+                    {ueAuditItems.length === 1
+                      ? ueAuditItems[0].message
+                      : t('character.ueConflictBannerDesc')}
+                  </div>
+                  {conflictsExpanded ? (
+                    <div className="conflict-banner-list">
+                      {ueAuditItems.slice(0, 20).map((item) => (
+                        <div key={item.id} className="conflict-item">
+                          <div className="conflict-item-head">
+                            <span className={`tag sev-${item.severity}`}>
+                              {item.severity === 'high'
+                                ? t('audit.severityHigh')
+                                : t('audit.severityWarning')}
+                            </span>
+                            <strong>{item.message}</strong>
+                          </div>
+                          {item.detail ? <div className="muted small">{item.detail}</div> : null}
+                          {item.locations.length > 0 ? (
+                            <div className="conflict-item-mods">
+                              {item.locations.slice(0, 12).map((loc, idx) => (
+                                <span
+                                  key={`${loc.characterFolder}-${loc.folderName}-${loc.file}-${idx}`}
+                                  className="chip"
+                                >
+                                  {loc.characterFolder === character.folder
+                                    ? loc.name
+                                    : `${loc.characterFolder} / ${loc.name}`}
+                                  {loc.file ? ` (${loc.file}${loc.line > 0 ? `:${loc.line}` : ''})` : ''}
+                                </span>
+                              ))}
+                            </div>
+                          ) : null}
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
               <div className="mod-list">
               {visible.map((mod) => (
                 <ModRow
@@ -467,6 +591,11 @@ export function CharacterView({
                   selectable={selectMode === 'multi'}
                   checked={checked.has(mod.name)}
                   hasHashConflict={conflictFolders.has(mod.folderName)}
+                  conflictTag={
+                    engine === 'ue-pak'
+                      ? ueConflictTagByFolder.get(mod.folderName) ?? null
+                      : null
+                  }
                   onCheck={() =>
                     setChecked((current) => {
                       const next = new Set(current)

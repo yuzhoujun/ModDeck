@@ -176,7 +176,17 @@
     "utilityDesc": "Utility mod directories are used for general mods not specific to any character; managed same as characters.",
     "autoCategorizeBtn": "Auto-Categorize",
     "autoCategorizeSuccess": "Auto-categorized {moved} mod(s) ({skipped} unmatched left flat)",
-    "autoCategorizeNone": "No uncategorized mods matched a known character"
+    "autoCategorizeNone": "No uncategorized mods matched a known character",
+    "ueConflictBannerTitle": "Detected {count} UE Pak conflict(s) or risk notice(s)",
+    "ueConflictBannerDesc": "Overlapping asset paths, duplicate paks, multi-pak coexistence, or hotkey collisions were found in this category. Expand for details or open Conflict Audit.",
+    "ueConflictOpenAudit": "Conflict Audit",
+    "ueTagAssetOverlap": "Asset Overlap",
+    "ueTagDuplicatePak": "Duplicate Pak",
+    "ueTagChunkOverlap": "Chunk Conflict",
+    "ueTagLegacyLlc": "Legacy .llc",
+    "ueTagHotkeyConflict": "Hotkey Conflict",
+    "ueTagPluginOverlap": "Plugin Overlap",
+    "ueTagMultiPak": "Multi-Pak"
   },
   "common": {
     "all": "All",
@@ -830,6 +840,7 @@
       "reinstallBtn": "Reinstall Latest",
       "reinstallBtnVersion": "Reinstall Latest (v{version})",
       "reinstallStableBtn": "Reinstall Stable (v{version})",
+      "reinstallPrereleaseBtn": "Reinstall Pre-release (v{version})",
       "reinstallTooltip": "Re-download and reinstall v{version} from the active release pool",
       "reinstalledSuccessDesc": "Re-downloaded and reinstalled ModDeck v{version} in place.",
       "reinstalledSuccessTitle": "Reinstalled ModDeck v{version}",

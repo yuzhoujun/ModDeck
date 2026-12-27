@@ -551,6 +551,38 @@ fn shared_launcher_registry_hints(apps: &[RegistryAppEntry], game: &GameDef) -> 
 pub struct AuroraGameConfigInfo {
     pub game_path: Option<String>,
     pub addons: HashMap<String, bool>,
+    pub custom_addons: Vec<String>,
+    pub custom_addons_toggled: bool,
+    pub injected_plugins: Vec<String>,
+}
+
+fn parse_aurora_string_or_enabled_list(val: Option<&Value>) -> Vec<String> {
+    let Some(arr) = val.and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in arr {
+        if let Some(s) = item.as_str() {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                out.push(trimmed.to_string());
+            }
+        } else if let Some(obj) = item.as_object() {
+            if obj.get("enabled").and_then(|v| v.as_bool()) == Some(false) {
+                continue;
+            }
+            for key in ["path", "file", "name", "filename"] {
+                if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
+                    let trimmed = s.trim();
+                    if !trimmed.is_empty() {
+                        out.push(trimmed.to_string());
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone, Default)]
@@ -587,9 +619,22 @@ pub fn read_aurora_config_from_path(path: &Path) -> Option<AuroraConfigInfo> {
                     addons.insert(addon_key.to_string(), b);
                 }
             }
+            let custom_addons = parse_aurora_string_or_enabled_list(g_obj.get("custom_addons"));
+            let custom_addons_toggled = g_obj
+                .get("custom_addons_toggled")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let injected_plugins =
+                parse_aurora_string_or_enabled_list(g_obj.get("injected_plugins"));
             games.insert(
                 key.to_ascii_lowercase(),
-                AuroraGameConfigInfo { game_path, addons },
+                AuroraGameConfigInfo {
+                    game_path,
+                    addons,
+                    custom_addons,
+                    custom_addons_toggled,
+                    injected_plugins,
+                },
             );
         }
     }
@@ -701,7 +746,7 @@ fn infer_aurora_mods_dir(game_dir: &Path, aurora_key: &str) -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.is_dir())
 }
 
-fn infer_win64_dir_for_ue(mods_path: &Path, game_path: Option<&str>, aurora_key: Option<&str>) -> Option<PathBuf> {
+pub(crate) fn infer_win64_dir_for_ue(mods_path: &Path, game_path: Option<&str>, aurora_key: Option<&str>) -> Option<PathBuf> {
     // Typical layout: <GameRoot>/<Project>/Content/Paks/AuroraMods
     if let Some(paks_dir) = mods_path.parent() {
         if let Some(content_dir) = paks_dir.parent() {
@@ -2438,6 +2483,7 @@ mod tests {
             AuroraGameConfigInfo {
                 game_path: Some(game_root.to_string_lossy().to_string()),
                 addons: HashMap::new(),
+                ..Default::default()
             },
         );
 
@@ -2504,6 +2550,60 @@ mod tests {
         assert_eq!(parsed["selected_game"], "nte");
         assert_eq!(parsed["gb_show_nsfw"], true);
         assert_eq!(parsed["custom_keep"], 42);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parses_aurora_custom_addons_and_injected_plugins() {
+        let root = std::env::temp_dir().join(format!(
+            "moddeck-aurora-custom-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let cfg = root.join("config.json");
+        fs::write(
+            &cfg,
+            r#"{
+                "app_location": "D:\\Aurora\\Aurora.exe",
+                "games": {
+                    "sp": {
+                        "csn_rem": true,
+                        "uid_rem": false,
+                        "rshd": true,
+                        "optsc": false,
+                        "custom_addons_toggled": true,
+                        "custom_addons": [
+                            "D:\\Plugins\\SPF.asi",
+                            {"name": "EnabledExtra.asi", "enabled": true},
+                            {"name": "DisabledExtra.asi", "enabled": false},
+                            {"path": "D:\\Plugins\\CameraFadeFix.asi"}
+                        ],
+                        "injected_plugins": [
+                            "InjectedHelper.dll",
+                            {"filename": "DisabledHelper.dll", "enabled": false}
+                        ]
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+
+        let info = read_aurora_config_from_path(&cfg).expect("parse config");
+        let sp = info.games.get("sp").expect("sp game entry");
+        assert!(sp.custom_addons_toggled);
+        assert_eq!(
+            sp.custom_addons,
+            vec![
+                "D:\\Plugins\\SPF.asi",
+                "EnabledExtra.asi",
+                "D:\\Plugins\\CameraFadeFix.asi",
+            ]
+        );
+        assert_eq!(sp.injected_plugins, vec!["InjectedHelper.dll"]);
+        assert_eq!(sp.addons.get("csn_rem").copied(), Some(true));
+        assert_eq!(sp.addons.get("rshd").copied(), Some(true));
 
         let _ = fs::remove_dir_all(&root);
     }

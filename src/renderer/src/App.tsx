@@ -1064,7 +1064,7 @@ export default function App() {
     return () => {
       cancelled = true
     }
-  }, [snapshot?.game.id, snapshot?.modsPathExists, snapshot?.enabledMods, snapshot?.totalMods])
+  }, [snapshot])
 
   function openConflictAudit(
     characterFolder?: string,
@@ -1500,6 +1500,16 @@ export default function App() {
                 await syncSelected(snap)
               })()
             }
+            auditItems={
+              auditReport && auditReport.gameId === snapshot.game.id
+                ? auditReport.items.filter(
+                    (item) =>
+                      (item.severity === 'high' || item.severity === 'warning') &&
+                      item.locations.some((loc) => loc.characterFolder === selected.folder)
+                  )
+                : []
+            }
+            onOpenConflictAudit={(folder, category) => openConflictAudit(folder, category)}
             onNotify={notify}
           />
         ) : (

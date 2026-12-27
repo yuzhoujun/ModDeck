@@ -16,6 +16,7 @@ export function ModRow({
   selectable = false,
   checked = false,
   hasHashConflict = false,
+  conflictTag = null,
   onCheck,
   draggable = false,
   dragging = false,
@@ -34,6 +35,7 @@ export function ModRow({
   selectable?: boolean
   checked?: boolean
   hasHashConflict?: boolean
+  conflictTag?: { label: string; severity?: 'high' | 'warning' } | null
   onCheck?: () => void
   draggable?: boolean
   dragging?: boolean
@@ -88,7 +90,13 @@ export function ModRow({
               {t('character.missingCompanionsTag')}
             </span>
           ) : null}
-          {hasHashConflict ? <span className="tag warn">{t('character.hashConflictTag')}</span> : null}
+          {conflictTag ? (
+            <span className={`tag ${conflictTag.severity === 'high' ? 'sev-high' : 'warn'}`}>
+              {conflictTag.label}
+            </span>
+          ) : hasHashConflict ? (
+            <span className="tag warn">{t('character.hashConflictTag')}</span>
+          ) : null}
         </div>
         <div className="mod-sub">
           {mod.enabled ? t('common.enabled') : t('common.disabled')} · {formatDate(mod.updatedAt)}
