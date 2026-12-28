@@ -345,6 +345,7 @@ export interface CandidateGameMatch {
   matched: boolean
   configured: boolean
   engineCompatible: boolean
+  protagonistGenderAmbiguous?: boolean
 }
 
 export interface ImportCandidate {
@@ -361,6 +362,7 @@ export interface ImportCandidate {
   pakMissingCompanions?: boolean
   engineMismatch?: boolean
   recommendedGameId?: string
+  protagonistGenderAmbiguous?: boolean
   gameMatches?: CandidateGameMatch[]
 }
 

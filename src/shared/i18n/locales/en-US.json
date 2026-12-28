@@ -402,6 +402,7 @@
     "retryExtract": "Unlock & Parse",
     "selectAll": "Select All",
     "selectCharTooltip": "Select target character folder",
+    "confirmProtagonistGenderTip": "Please confirm protagonist gender so you don't pick the wrong one",
     "selectTargetCharacter": "Select target character…",
     "selectedCount": "{selected} / {total} Mods selected",
     "showPassword": "Show password",

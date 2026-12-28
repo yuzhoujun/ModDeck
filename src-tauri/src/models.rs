@@ -775,6 +775,10 @@ pub struct ImportRequest {
     pub passwords: HashMap<String, String>,
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CandidateGameMatch {
@@ -785,6 +789,8 @@ pub struct CandidateGameMatch {
     pub matched: bool,
     pub configured: bool,
     pub engine_compatible: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub protagonist_gender_ambiguous: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -809,6 +815,8 @@ pub struct ImportCandidate {
     pub engine_mismatch: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recommended_game_id: Option<String>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub protagonist_gender_ambiguous: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub game_matches: Vec<CandidateGameMatch>,
 }

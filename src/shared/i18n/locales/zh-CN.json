@@ -402,6 +402,7 @@
     "retryExtract": "解锁并解析",
     "selectAll": "全选",
     "selectCharTooltip": "选择要导入到的角色目录",
+    "confirmProtagonistGenderTip": "请确认主角性别，切勿选错",
     "selectTargetCharacter": "选择目标角色…",
     "selectedCount": "已选 {selected} / {total} 个 Mod",
     "showPassword": "显示密码",

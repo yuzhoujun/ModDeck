@@ -161,6 +161,9 @@ export function ImportPreviewModal({
   const [manualOverwriteChoices, setManualOverwriteChoices] = useState<Set<string>>(
     () => new Set()
   )
+  const [confirmedGenderIds, setConfirmedGenderIds] = useState<Set<string>>(
+    () => new Set()
+  )
   const [modsByChar, setModsByChar] = useState<Record<string, ModInfo[]>>({})
   const [submitting, setSubmitting] = useState(false)
 
@@ -433,6 +436,12 @@ export function ImportPreviewModal({
       return next
     })
     setManualOverwriteChoices((current) => {
+      if (!current.has(candidateId)) return current
+      const next = new Set(current)
+      next.delete(candidateId)
+      return next
+    })
+    setConfirmedGenderIds((current) => {
       if (!current.has(candidateId)) return current
       const next = new Set(current)
       next.delete(candidateId)
@@ -870,7 +879,18 @@ export function ImportPreviewModal({
                         </select>
 
                         <select
-                          className="select compact-select import-char-select"
+                          className={`select compact-select import-char-select${
+                            !hasTargetCharacter &&
+                            !ev.isBlocked &&
+                            !confirmedGenderIds.has(candidate.id) &&
+                            Boolean(
+                              ev.assignedMatch
+                                ? ev.assignedMatch.protagonistGenderAmbiguous
+                                : gid === game.id && candidate.protagonistGenderAmbiguous
+                            )
+                              ? ' is-gender-ambiguous'
+                              : ''
+                          }`}
                           value={assigned}
                           onChange={(event) => {
                             const nextChar = event.target.value
@@ -878,6 +898,11 @@ export function ImportPreviewModal({
                               ...current,
                               [candidate.id]: nextChar
                             }))
+                            setConfirmedGenderIds((current) => {
+                              const next = new Set(current)
+                              next.add(candidate.id)
+                              return next
+                            })
                             setOverwriteTargets((current) => {
                               const next = { ...current }
                               delete next[candidate.id]
@@ -891,7 +916,18 @@ export function ImportPreviewModal({
                             })
                           }}
                           disabled={submitting || ev.isEngineMismatch || ev.isTargetUnconfigured}
-                          title={t('importModal.selectCharTooltip')}
+                          title={
+                            !hasTargetCharacter &&
+                            !ev.isBlocked &&
+                            !confirmedGenderIds.has(candidate.id) &&
+                            Boolean(
+                              ev.assignedMatch
+                                ? ev.assignedMatch.protagonistGenderAmbiguous
+                                : gid === game.id && candidate.protagonistGenderAmbiguous
+                            )
+                              ? t('importModal.confirmProtagonistGenderTip')
+                              : t('importModal.selectCharTooltip')
+                          }
                         >
                           {charOptions.existing.length > 0 ? (
                             <optgroup label={t('importModal.existingFoldersGroup')}>

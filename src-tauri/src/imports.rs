@@ -1521,6 +1521,7 @@ pub fn parse_import_sources_detached(
                         matched: scored.matched,
                         configured,
                         engine_compatible,
+                        protagonist_gender_ambiguous: scored.protagonist_gender_ambiguous,
                     });
                 }
                 game_matches.sort_by(|a, b| {
@@ -1538,7 +1539,7 @@ pub fn parse_import_sources_detached(
                 .as_deref()
                 .map(|s| !s.trim().is_empty())
                 .unwrap_or(false);
-            let (suggested_character, match_reason, current_matched) = if has_explicit_target {
+            let (suggested_character, match_reason, current_matched, gender_ambiguous) = if has_explicit_target {
                 let target = request.target_character.as_deref().unwrap_or_default();
                 (
                     target.to_string(),
@@ -1549,9 +1550,15 @@ pub fn parse_import_sources_detached(
                     }
                     .to_string(),
                     true,
+                    false,
                 )
             } else if let Some(m) = current_game_match {
-                (m.character_folder.clone(), m.match_reason.clone(), m.matched)
+                (
+                    m.character_folder.clone(),
+                    m.match_reason.clone(),
+                    m.matched,
+                    m.protagonist_gender_ambiguous,
+                )
             } else {
                 let fallback = score_character_for_mod(
                     &game.id,
@@ -1560,7 +1567,12 @@ pub fn parse_import_sources_detached(
                     &text_refs,
                     prefer_en,
                 );
-                (fallback.folder, fallback.reason, fallback.matched)
+                (
+                    fallback.folder,
+                    fallback.reason,
+                    fallback.matched,
+                    fallback.protagonist_gender_ambiguous,
+                )
             };
 
             let is_mismatch = (target_engine == ENGINE_XXMI && entry.payload_kind == PAYLOAD_UE_PAK)
@@ -1602,6 +1614,7 @@ pub fn parse_import_sources_detached(
                 },
                 engine_mismatch: if is_mismatch { Some(true) } else { None },
                 recommended_game_id,
+                protagonist_gender_ambiguous: gender_ambiguous,
                 game_matches,
             };
             candidates.push(cand.clone());

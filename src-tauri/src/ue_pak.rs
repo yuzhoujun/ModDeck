@@ -3773,7 +3773,7 @@ mod tests {
             .join("Feys_LovelyMaid_v1.1")
             .is_dir());
         assert!(mods_dir
-            .join("AU GRP - 穆宁")
+            .join("AU GRP - 雾宁")
             .join("munin_lilia_mare_free_version")
             .is_dir());
         assert!(mods_dir.join("MysteryPack_01").is_dir());

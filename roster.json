@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-12-24",
+  "updatedAt": "2026-12-28",
   "games": {
     "wuthering-waves": [
       {
@@ -20,7 +20,10 @@
         "pinyin": "nvzhu",
         "aliases": [
           "RoverFemale",
-          "女漂泊者"
+          "女漂泊者",
+          "漂泊者",
+          "Rover",
+          "piaobozhe"
         ]
       },
       {
@@ -516,7 +519,9 @@
         "aliases": [
           "穹",
           "qiong",
-          "TrailblazerMale"
+          "TrailblazerMale",
+          "开拓者",
+          "Trailblazer"
         ]
       },
       {
@@ -1833,7 +1838,8 @@
         "pinyin": "nanzhu",
         "aliases": [
           "Endministrator",
-          "管理员"
+          "管理员",
+          "Endmin"
         ]
       },
       {
@@ -1841,7 +1847,10 @@
         "en": "EndministratorFemale",
         "pinyin": "nvzhu",
         "aliases": [
-          "EndministratorF"
+          "EndministratorF",
+          "Endministrator",
+          "管理员",
+          "Endmin"
         ]
       },
       {
@@ -2075,6 +2084,12 @@
         "aliases": []
       },
       {
+        "zh": "噗切娜",
+        "en": "Purrchena",
+        "pinyin": "puqiena",
+        "aliases": []
+      },
+      {
         "zh": "武器",
         "en": "Weapons",
         "pinyin": "wuqi",
@@ -2132,8 +2147,10 @@
         "en": "Zero (Male)",
         "pinyin": "nanzhu",
         "aliases": [
+          "零",
           "zero-male",
-          "ZeroMale"
+          "ZeroMale",
+          "Zero"
         ]
       },
       {
@@ -2141,29 +2158,36 @@
         "en": "Zero (Female)",
         "pinyin": "nvzhu",
         "aliases": [
+          "零",
           "zero-female",
-          "ZeroFemale"
+          "ZeroFemale",
+          "Zero"
         ]
       },
       {
         "zh": "薄荷",
         "en": "Mint",
         "pinyin": "bohe",
-        "aliases": []
+        "aliases": [
+          "POSIE"
+        ]
       },
       {
         "zh": "早雾",
         "en": "Sakiri",
         "pinyin": "zaowu",
         "aliases": [
-          "Sayuri"
+          "Sayuri",
+          "Sagiri"
         ]
       },
       {
         "zh": "娜娜莉",
         "en": "Nanally",
         "pinyin": "nanali",
-        "aliases": []
+        "aliases": [
+          "Nalany"
+        ]
       },
       {
         "zh": "浔",
@@ -2180,7 +2204,8 @@
         "pinyin": "fadiya",
         "aliases": [
           "法蒂亚",
-          "Fardiya"
+          "Fardiya",
+          "Fatima"
         ]
       },
       {
@@ -2258,7 +2283,9 @@
         "zh": "尼察",
         "en": "Nitsa",
         "pinyin": "nicha",
-        "aliases": []
+        "aliases": [
+          "妮夏"
+        ]
       },
       {
         "zh": "真红",
@@ -2282,7 +2309,9 @@
         "zh": "白藏",
         "en": "Baicang",
         "pinyin": "baicang",
-        "aliases": []
+        "aliases": [
+          "Byakuzou"
+        ]
       },
       {
         "zh": "明音凛",
@@ -2352,6 +2381,64 @@
         "aliases": []
       },
       {
+        "zh": "艾凛",
+        "en": "Ailin",
+        "pinyin": "ailin",
+        "aliases": []
+      },
+      {
+        "zh": "卡门",
+        "en": "Carmen",
+        "pinyin": "kamen",
+        "aliases": []
+      },
+      {
+        "zh": "莉雪",
+        "en": "Lisieux",
+        "pinyin": "lixue",
+        "aliases": []
+      },
+      {
+        "zh": "玛利亚",
+        "en": "Maliya",
+        "pinyin": "maliya",
+        "aliases": [
+          "玛丽亚"
+        ]
+      },
+      {
+        "zh": "涅米",
+        "en": "Nemi",
+        "pinyin": "niemi",
+        "aliases": []
+      },
+      {
+        "zh": "霓默",
+        "en": "Nemo",
+        "pinyin": "nimo",
+        "aliases": []
+      },
+      {
+        "zh": "梨爱",
+        "en": "Ria",
+        "pinyin": "liai",
+        "aliases": []
+      },
+      {
+        "zh": "辛刻莱",
+        "en": "Sinclair",
+        "pinyin": "xinkelai",
+        "aliases": [
+          "辛克莱"
+        ]
+      },
+      {
+        "zh": "夭夭",
+        "en": "Yao",
+        "pinyin": "yaoyao",
+        "aliases": []
+      },
+      {
         "zh": "武器",
         "en": "Weapons",
         "pinyin": "wuqi",
@@ -2414,27 +2501,36 @@
     ],
     "silver-palace": [
       {
-        "zh": "穆宁",
+        "zh": "雾宁",
         "en": "Munin",
-        "pinyin": "muning",
+        "pinyin": "wuning",
         "aliases": [
+          "穆宁",
           "女侦探",
           "女主",
+          "侦探",
           "Detective",
           "DetectiveF",
+          "Muninn",
           "LiliaMare",
           "Lilia Mare"
         ]
       },
       {
-        "zh": "胡宁",
+        "zh": "海基",
         "en": "Hugin",
-        "pinyin": "huning",
+        "pinyin": "haiji",
         "aliases": [
+          "胡宁",
+          "福金",
           "男侦探",
           "男主",
+          "侦探",
+          "Detective",
           "DetectiveM",
-          "Hunin"
+          "Huginn",
+          "Hunin",
+          "Haikai"
         ]
       },
       {
@@ -2502,6 +2598,97 @@
         "zh": "格拉蒂亚",
         "en": "Gratia",
         "pinyin": "geladiya",
+        "aliases": [
+          "库拉蒂"
+        ]
+      },
+      {
+        "zh": "尔阁",
+        "en": "Argos",
+        "pinyin": "erge",
+        "aliases": []
+      },
+      {
+        "zh": "边沁",
+        "en": "Bentham",
+        "pinyin": "bianqin",
+        "aliases": [
+          "贝琳达",
+          "Belinda"
+        ]
+      },
+      {
+        "zh": "咯噔队长",
+        "en": "Captain Kaboom",
+        "pinyin": "gedengduizhang",
+        "aliases": [
+          "CaptainKaboom",
+          "Kaboom"
+        ]
+      },
+      {
+        "zh": "馨西亚二世",
+        "en": "Cynthia II",
+        "pinyin": "xinxiyashier",
+        "aliases": [
+          "CynthiaII",
+          "Cynthia",
+          "辛西娅二世"
+        ]
+      },
+      {
+        "zh": "格林",
+        "en": "Grimm",
+        "pinyin": "gelin",
+        "aliases": []
+      },
+      {
+        "zh": "古科",
+        "en": "Gucia",
+        "pinyin": "guke",
+        "aliases": []
+      },
+      {
+        "zh": "劳伦",
+        "en": "Lorin",
+        "pinyin": "laolun",
+        "aliases": []
+      },
+      {
+        "zh": "摩戈",
+        "en": "Morgane",
+        "pinyin": "moge",
+        "aliases": [
+          "摩根"
+        ]
+      },
+      {
+        "zh": "雷可司",
+        "en": "Rex",
+        "pinyin": "leikesi",
+        "aliases": []
+      },
+      {
+        "zh": "蓝舌",
+        "en": "Skink",
+        "pinyin": "lanshe",
+        "aliases": [
+          "BlueTongue",
+          "Blue Tongue"
+        ]
+      },
+      {
+        "zh": "梭闪",
+        "en": "Susan",
+        "pinyin": "suoshan",
+        "aliases": [
+          "梭闪信使"
+        ]
+      },
+      {
+        "zh": "汀思黎",
+        "en": "Tinsley",
+        "pinyin": "tingsili",
         "aliases": []
       },
       {

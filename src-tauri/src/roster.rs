@@ -555,6 +555,102 @@ pub struct CharacterMatchScore {
     pub reason: String,
     pub score: usize,
     pub matched: bool,
+    pub protagonist_gender_ambiguous: bool,
+}
+
+struct ProtagonistPair {
+    female_zh: &'static str,
+    female_en: &'static str,
+    female_explicit: &'static [&'static str],
+    male_zh: &'static str,
+    male_en: &'static str,
+    male_explicit: &'static [&'static str],
+    neutral: &'static [&'static str],
+}
+
+fn protagonist_pair_for_game(game_id: &str) -> Option<ProtagonistPair> {
+    match game_id {
+        "silver-palace" => Some(ProtagonistPair {
+            female_zh: "雾宁",
+            female_en: "Munin",
+            female_explicit: &["雾宁", "穆宁", "女侦探", "女主", "Munin", "Muninn", "DetectiveF", "LiliaMare", "Lilia Mare"],
+            male_zh: "海基",
+            male_en: "Hugin",
+            male_explicit: &["海基", "胡宁", "福金", "男侦探", "男主", "Hugin", "Huginn", "Hunin", "Haikai", "DetectiveM"],
+            neutral: &["侦探", "Detective"],
+        }),
+        "wuthering-waves" => Some(ProtagonistPair {
+            female_zh: "女主",
+            female_en: "RoverF",
+            female_explicit: &["女主", "女漂泊者", "RoverF", "RoverFemale", "FemaleRover", "FRover"],
+            male_zh: "男主",
+            male_en: "Rover",
+            male_explicit: &["男主", "男漂泊者", "RoverM", "RoverMale", "MaleRover", "MRover"],
+            neutral: &["漂泊者", "Rover", "piaobozhe"],
+        }),
+        "honkai-star-rail" => Some(ProtagonistPair {
+            female_zh: "女主",
+            female_en: "Stelle",
+            female_explicit: &["女主", "星", "Stelle", "TrailblazerF", "TrailblazerFemale", "女开拓者"],
+            male_zh: "男主",
+            male_en: "Caelus",
+            male_explicit: &["男主", "穹", "Caelus", "TrailblazerM", "TrailblazerMale", "男开拓者"],
+            neutral: &["开拓者", "Trailblazer"],
+        }),
+        "endfield" => Some(ProtagonistPair {
+            female_zh: "女主",
+            female_en: "EndministratorFemale",
+            female_explicit: &["女主", "女管理员", "女管", "EndministratorF", "EndministratorFemale", "EndminF"],
+            male_zh: "男主",
+            male_en: "EndministratorMale",
+            male_explicit: &["男主", "男管理员", "男管", "EndministratorM", "EndministratorMale", "EndminM"],
+            neutral: &["管理员", "Endministrator", "Endmin"],
+        }),
+        "genshin-impact" => Some(ProtagonistPair {
+            female_zh: "女主",
+            female_en: "Lumine",
+            female_explicit: &["女主", "荧", "Lumine", "TravelerF", "TravelerFemale", "PlayerGirl", "女旅行者"],
+            male_zh: "男主",
+            male_en: "Aether",
+            male_explicit: &["男主", "空", "Aether", "TravelerM", "TravelerMale", "PlayerBoy", "男旅行者"],
+            neutral: &["旅行者", "Traveler"],
+        }),
+        "neverness-to-everness" => Some(ProtagonistPair {
+            female_zh: "女主",
+            female_en: "Zero (Female)",
+            female_explicit: &["女主", "ZeroFemale", "zero-female", "Zero (Female)", "女零"],
+            male_zh: "男主",
+            male_en: "Zero (Male)",
+            male_explicit: &["男主", "ZeroMale", "zero-male", "Zero (Male)", "男零"],
+            neutral: &["Zero"],
+        }),
+        "zzz" => Some(ProtagonistPair {
+            female_zh: "女主",
+            female_en: "Belle",
+            female_explicit: &["女主", "铃", "玲", "Belle"],
+            male_zh: "男主",
+            male_en: "Wise",
+            male_explicit: &["男主", "哲", "Wise"],
+            neutral: &["绳匠", "Proxy"],
+        }),
+        _ => None,
+    }
+}
+
+fn char_matches_explicit_keys(ch: &crate::models::CharacterInfo, keys: &[&str]) -> bool {
+    let mut fields = vec![ch.folder.as_str(), ch.display_name.as_str()];
+    for a in &ch.aliases {
+        fields.push(a.as_str());
+    }
+    let key_norms: HashSet<String> = keys
+        .iter()
+        .map(|k| normalize_match_text(k))
+        .filter(|s| !s.is_empty())
+        .collect();
+    fields.iter().any(|f| {
+        let nf = normalize_match_text(f);
+        !nf.is_empty() && key_norms.contains(&nf)
+    })
 }
 
 /// Scores a candidate mod against existing character directories and the merged roster.
@@ -582,6 +678,7 @@ pub fn score_character_for_mod(
             .to_string(),
             score: 0,
             matched: false,
+            protagonist_gender_ambiguous: false,
         };
     }
 
@@ -695,12 +792,101 @@ pub fn score_character_for_mod(
         }
     }
 
-    if let Some(m) = best {
+    // Ensure protagonist explicit & neutral tokens work even for games not listed in roster.json (e.g. genshin-impact)
+    if let Some(pair) = protagonist_pair_for_game(game_id) {
+        let female_existing = existing_characters
+            .iter()
+            .find(|ch| char_matches_explicit_keys(ch, pair.female_explicit));
+        let male_existing = existing_characters
+            .iter()
+            .find(|ch| char_matches_explicit_keys(ch, pair.male_explicit));
+        let female_target = female_existing
+            .map(|c| c.folder.as_str())
+            .unwrap_or(if prefer_en { pair.female_en } else { pair.female_zh });
+        let male_target = male_existing
+            .map(|c| c.folder.as_str())
+            .unwrap_or(if prefer_en { pair.male_en } else { pair.male_zh });
+        let f_bonus = if female_existing.is_some() { 15 } else { 0 };
+        let m_bonus = if male_existing.is_some() { 15 } else { 0 };
+
+        for tok in pair.female_explicit {
+            consider(female_target, tok, tok, f_bonus + 12);
+        }
+        for tok in pair.male_explicit {
+            consider(male_target, tok, tok, m_bonus + 12);
+        }
+        for tok in pair.neutral {
+            consider(female_target, tok, tok, f_bonus + 6);
+        }
+    }
+
+    if let Some(mut m) = best {
+        let mut ambiguous = false;
+        if let Some(pair) = protagonist_pair_for_game(game_id) {
+            let female_existing = existing_characters
+                .iter()
+                .find(|ch| char_matches_explicit_keys(ch, pair.female_explicit));
+            let male_existing = existing_characters
+                .iter()
+                .find(|ch| char_matches_explicit_keys(ch, pair.male_explicit));
+
+            let m_norm = normalize_match_text(&m.folder);
+            let is_female_winner = female_existing
+                .map(|c| normalize_match_text(&c.folder) == m_norm)
+                .unwrap_or(false)
+                || m_norm == normalize_match_text(pair.female_zh)
+                || m_norm == normalize_match_text(pair.female_en);
+            let is_male_winner = male_existing
+                .map(|c| normalize_match_text(&c.folder) == m_norm)
+                .unwrap_or(false)
+                || m_norm == normalize_match_text(pair.male_zh)
+                || m_norm == normalize_match_text(pair.male_en);
+
+            if is_female_winner || is_male_winner {
+                let explicit_female = pair
+                    .female_explicit
+                    .iter()
+                    .any(|tok| contains_token(&combined_raw, tok));
+                let explicit_male = pair
+                    .male_explicit
+                    .iter()
+                    .any(|tok| contains_token(&combined_raw, tok));
+                let matched_neutral = pair
+                    .neutral
+                    .iter()
+                    .find(|tok| contains_token(&combined_raw, tok))
+                    .copied();
+
+                if !explicit_female && !explicit_male && matched_neutral.is_some() {
+                    ambiguous = true;
+                    let female_mods = female_existing.map(|c| c.mod_count).unwrap_or(0);
+                    let male_mods = male_existing.map(|c| c.mod_count).unwrap_or(0);
+                    let choose_male = male_mods > 0 && male_mods > female_mods;
+                    m.folder = if choose_male {
+                        male_existing
+                            .map(|c| c.folder.clone())
+                            .unwrap_or_else(|| if prefer_en { pair.male_en } else { pair.male_zh }.to_string())
+                    } else {
+                        female_existing
+                            .map(|c| c.folder.clone())
+                            .unwrap_or_else(|| if prefer_en { pair.female_en } else { pair.female_zh }.to_string())
+                    };
+                    let tok = matched_neutral.unwrap_or("");
+                    m.reason = if prefer_en {
+                        format!("Matched \"{tok}\" (gender unspecified)")
+                    } else {
+                        format!("匹配「{tok}」（未指定性别）")
+                    };
+                }
+            }
+        }
+
         return CharacterMatchScore {
             folder: m.folder,
             reason: m.reason,
             score: m.score,
             matched: true,
+            protagonist_gender_ambiguous: ambiguous,
         };
     }
 
@@ -721,6 +907,7 @@ pub fn score_character_for_mod(
         .to_string(),
         score: 0,
         matched: false,
+        protagonist_gender_ambiguous: false,
     }
 }
 
@@ -824,5 +1011,61 @@ mod tests {
             find_canonical_en("endfield", "Tiphlos", None).as_deref(),
             Some("Typhoeus")
         );
+    }
+
+    #[test]
+    fn disambiguates_neutral_protagonist_aliases_by_mod_count_then_female_default() {
+        let mk = |folder: &str, mod_count: usize| crate::models::CharacterInfo {
+            folder: folder.to_string(),
+            display_name: folder.to_string(),
+            aliases: vec![],
+            canonical_en_name: None,
+            canonical_zh_name: None,
+            mod_count,
+            enabled_count: mod_count,
+            hidden_count: 0,
+            has_cover: false,
+            cover_url: None,
+            known: true,
+            order: 0,
+            kind: "character".to_string(),
+            select_mode: None,
+            is_virtual: None,
+        };
+
+        // 1) Silver Palace: neutral "Detective" with no mods defaults to female (雾宁) and flags ambiguous
+        let sp_empty = vec![mk("海基", 0), mk("雾宁", 0)];
+        let r1 = score_character_for_mod("silver-palace", None, &sp_empty, &["Detective Outfit"], false);
+        assert_eq!(r1.folder, "雾宁");
+        assert!(r1.protagonist_gender_ambiguous);
+
+        // 2) Silver Palace: neutral "侦探" when male (海基) has mods prefers 海基 while still flagging ambiguous
+        let sp_male = vec![mk("AU GRP - 海基", 3), mk("AU GRP - 雾宁", 0)];
+        let r2 = score_character_for_mod("silver-palace", None, &sp_male, &["侦探_新皮肤"], false);
+        assert_eq!(r2.folder, "AU GRP - 海基");
+        assert!(r2.protagonist_gender_ambiguous);
+
+        // 3) Explicit gender never flags ambiguous (and legacy alias 穆宁 still matches cleanly)
+        let r3 = score_character_for_mod("silver-palace", None, &sp_male, &["Hugin_DarkCoat"], false);
+        assert_eq!(r3.folder, "AU GRP - 海基");
+        assert!(!r3.protagonist_gender_ambiguous);
+        let sp_legacy = vec![mk("AU GRP - 穆宁", 1)];
+        let r3b = score_character_for_mod("silver-palace", None, &sp_legacy, &["Detective_Coat"], false);
+        assert_eq!(r3b.folder, "AU GRP - 穆宁");
+        assert!(r3b.protagonist_gender_ambiguous);
+
+        // 4) Wuthering Waves: neutral "Rover" defaults to female (女主), RoverMale picks male without warning
+        let ww_chars = vec![mk("男主", 0), mk("女主", 0)];
+        let r4 = score_character_for_mod("wuthering-waves", None, &ww_chars, &["Rover_Skin"], false);
+        assert_eq!(r4.folder, "女主");
+        assert!(r4.protagonist_gender_ambiguous);
+        let r5 = score_character_for_mod("wuthering-waves", None, &ww_chars, &["RoverMale_Skin"], false);
+        assert_eq!(r5.folder, "男主");
+        assert!(!r5.protagonist_gender_ambiguous);
+
+        // 5) Genshin Impact (not in roster.json): neutral "Traveler" defaults to Lumine/女主 and flags ambiguous
+        let r6 = score_character_for_mod("genshin-impact", None, &[], &["Traveler_Dress"], true);
+        assert_eq!(r6.folder, "Lumine");
+        assert!(r6.protagonist_gender_ambiguous);
     }
 }
