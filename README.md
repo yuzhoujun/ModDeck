@@ -89,7 +89,13 @@ ModDeck manages game `Mods` / `AuroraMods` directories directly on disk: `DISABL
 
 ---
 
-## 3. UE Runtime Blueprint Variant Presets — Technical Boundary
+## 3. UE Engine Scope & Technical Boundaries
+
+> [!NOTE]
+> **Non-Pak Native Plugins (`.asi` / Proxy `.dll` — e.g., Anti-Dithering, `SPF.asi`, `winmm.dll`, ReShade / OptiScaler)**:
+> - **Not Auto-Installed**: ModDeck only manages asset mod folders (`Mods` / `AuroraMods`) and **never writes executable binaries into game `Binaries\Win64` or loader directories**.
+> - **Blocked With Guidance on Import**: When dragging or importing `.asi` / proxy `.dll` packages, ModDeck automatically detects and **blocks** them from being extracted into `AuroraMods`, showing inline guidance (enable built-in Aurora Addons such as `csn_rem` / `uid_rem`, or place manually into `Binaries\Win64` / Aurora Modules).
+> - **Read-Only Audit Included**: ModDeck still checks these plugins read-only inside **Engines & Environment** and **Conflict Audit** (`SPF.asi` vs Aurora addons, `Binaries\Win64` proxy conflicts, and functional-bucket overlaps).
 
 > [!NOTE]
 > **Why ModDeck v4.0.0 Does Not Include UE Runtime Blueprint Variant Presets**:

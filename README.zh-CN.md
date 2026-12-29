@@ -89,7 +89,13 @@ ModDeck 专职在磁盘与配置层面管理 `Mods` / `AuroraMods` 目录：`DIS
 
 ---
 
-## 3. UE 运行时蓝图变体预设的技术边界说明
+## 3. UE 引擎能力边界与安全说明
+
+> [!NOTE]
+> **非 Pak 原生插件（`.asi` / 代理 `.dll`，如反虚化、`SPF.asi`、`winmm.dll`、ReShade / OptiScaler）**：
+> - **不支持自动安装**：ModDeck 仅管理资源 Mod 目录（`Mods` / `AuroraMods`），**绝不向游戏 `Binaries\Win64` 或加载器目录写入可执行二进制文件**。
+> - **导入时自动拦截并指引**：拖入或导入含 `.asi` / 代理 `.dll` 的压缩包时，ModDeck 会自动识别并**阻止**解压进 `AuroraMods`，同时给出放置指引（推荐优先开启 Aurora 内置附加组件如 `csn_rem` / `uid_rem`，或手动放置到 `Binaries\Win64` / Aurora Modules）。
+> - **仍提供只读环境与冲突检测**：ModDeck 会只读巡检这些插件并在 **引擎与环境** 与 **冲突审计** 中提醒冲突（包括 `SPF.asi` 与 Aurora 附加组件重叠、`Binaries\Win64` 代理文件冲突及通用功能桶重叠）。
 
 > [!NOTE]
 > **为何 v4.0.0 不纳入 UE 运行时蓝图变体预设保存 / 还原？**
