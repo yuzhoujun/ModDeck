@@ -708,7 +708,9 @@ export function SettingsView({
           : baseMsg
       setCoverPackPreview(null)
       onNotify(fullMsg, res.matchedCount > 0 ? 'ok' : 'info')
-      await refreshStorageOverview()
+      if (storageOverview) {
+        await refreshStorageOverview()
+      }
     } catch (error) {
       onNotify(errorMessage(error), 'err')
     } finally {
@@ -2332,6 +2334,47 @@ export function SettingsView({
               </div>
             )}
           </section>
+
+          <section className="settings-card">
+            <div className="settings-card-head">
+              <div
+                className="settings-card-icon"
+                style={{
+                  background: 'rgba(167, 139, 250, 0.12)',
+                  color: '#a78bfa',
+                  borderColor: 'rgba(167, 139, 250, 0.25)'
+                }}
+              >
+                <Icon name="image" size={18} />
+              </div>
+              <div>
+                <h3>{t('settings.storage.coverPackTitle')}</h3>
+              </div>
+            </div>
+            <div className="muted small" style={{ marginBottom: '12px' }}>
+              {t('settings.storage.coverPackDesc')}
+            </div>
+            <div className="row" style={{ flexWrap: 'wrap', gap: '14px', alignItems: 'center' }}>
+              <button
+                type="button"
+                className="btn ghost small-btn"
+                disabled={coverPackBusy}
+                onClick={() => void handleImportCoverPack()}
+              >
+                <Icon name="upload" size={14} />
+                {coverPackBusy ? t('common.importing') : t('settings.storage.coverPackImportBtn')}
+              </button>
+            </div>
+            {coverPackPreview ? (
+              <CoverPackImportModal
+                preview={coverPackPreview}
+                games={games}
+                busy={coverPackBusy}
+                onClose={() => setCoverPackPreview(null)}
+                onConfirm={handleConfirmCoverPack}
+              />
+            ) : null}
+          </section>
         </>
       ) : null}
 
@@ -2435,47 +2478,6 @@ export function SettingsView({
                 {t('settings.storage.bundleImportBtn')}
               </button>
             </div>
-          </section>
-
-          <section className="settings-card">
-            <div className="settings-card-head">
-              <div
-                className="settings-card-icon"
-                style={{
-                  background: 'rgba(167, 139, 250, 0.12)',
-                  color: '#a78bfa',
-                  borderColor: 'rgba(167, 139, 250, 0.25)'
-                }}
-              >
-                <Icon name="image" size={18} />
-              </div>
-              <div>
-                <h3>{t('settings.storage.coverPackTitle')}</h3>
-              </div>
-            </div>
-            <div className="muted small" style={{ marginBottom: '12px' }}>
-              {t('settings.storage.coverPackDesc')}
-            </div>
-            <div className="row" style={{ flexWrap: 'wrap', gap: '14px', alignItems: 'center' }}>
-              <button
-                type="button"
-                className="btn ghost small-btn"
-                disabled={coverPackBusy}
-                onClick={() => void handleImportCoverPack()}
-              >
-                <Icon name="upload" size={14} />
-                {coverPackBusy ? t('common.importing') : t('settings.storage.coverPackImportBtn')}
-              </button>
-            </div>
-            {coverPackPreview ? (
-              <CoverPackImportModal
-                preview={coverPackPreview}
-                games={games}
-                busy={coverPackBusy}
-                onClose={() => setCoverPackPreview(null)}
-                onConfirm={handleConfirmCoverPack}
-              />
-            ) : null}
           </section>
 
           <section className="settings-card">

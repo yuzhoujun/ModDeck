@@ -2,6 +2,9 @@ import { useEffect, useMemo, useState } from 'react'
 import type {
   CandidateGameMatch,
   CharacterInfo,
+  CoverPackCommitItem,
+  CoverPackPreviewResult,
+  CoverPackTier,
   GameDef,
   ImportCandidate,
   ImportCommitItem,
@@ -9,9 +12,54 @@ import type {
   ModInfo,
   Settings
 } from '../../../shared/types'
+import { CoverPackImportModal } from './CoverPackImportModal'
 import { Icon } from './Icon'
 import { Modal } from './Modal'
 import { useI18n, getLocaleCharacterName, getLocaleGameShortName } from '../i18n'
+
+export interface CoverPackImportPlan {
+  zipPath: string
+  packName?: string
+  enabled: boolean
+  selections: CoverPackCommitItem[]
+  tier: CoverPackTier
+  selectedIds: string[]
+  customized: boolean
+}
+
+function defaultCoverPackTier(pack: CoverPackPreviewResult): CoverPackTier {
+  if (pack.availableTiers.includes('hd')) return 'hd'
+  return (pack.availableTiers[0] as CoverPackTier | undefined) ?? 'hd'
+}
+
+function buildDefaultCoverPackSelections(
+  pack: CoverPackPreviewResult,
+  preferred: CoverPackTier
+): { selectedIds: string[]; selections: CoverPackCommitItem[] } {
+  const order: CoverPackTier[] =
+    preferred === 'original'
+      ? ['original', 'hd', 'smooth']
+      : preferred === 'smooth'
+        ? ['smooth', 'hd', 'original']
+        : ['hd', 'smooth', 'original']
+  const selectedIds: string[] = []
+  const selections: CoverPackCommitItem[] = []
+  for (const item of pack.items) {
+    if (item.hasExistingCover) continue
+    let variant = item.availableTiers[0]
+    for (const tk of order) {
+      const m = item.availableTiers.find((v) => v.tier === tk)
+      if (m) {
+        variant = m
+        break
+      }
+    }
+    if (!variant) continue
+    selectedIds.push(item.id)
+    selections.push({ gameId: item.gameId, folder: item.folder, zipPath: variant.zipPath })
+  }
+  return { selectedIds, selections }
+}
 
 const KEEP_BOTH_VALUE = '__keep_both__'
 
@@ -103,10 +151,27 @@ export function ImportPreviewModal({
   rosterMap?: Record<string, string[]>
   targetCharacter?: string
   onCancel: () => void
-  onCommit: (items: ImportCommitItem[]) => Promise<void>
+  onCommit: (items: ImportCommitItem[], coverPackPlans: CoverPackImportPlan[]) => Promise<void>
 }) {
   const { t, effectiveLocale } = useI18n()
   const hasTargetCharacter = Boolean(targetCharacter && targetCharacter.trim())
+  const detectedCoverPacks = parsed.coverPacks ?? []
+  const [coverPackPlans, setCoverPackPlans] = useState<CoverPackImportPlan[]>(() =>
+    detectedCoverPacks.map((pack) => {
+      const tier = defaultCoverPackTier(pack)
+      const { selectedIds, selections } = buildDefaultCoverPackSelections(pack, tier)
+      return {
+        zipPath: pack.zipPath,
+        packName: pack.packName,
+        enabled: true,
+        selections,
+        tier,
+        selectedIds,
+        customized: false
+      }
+    })
+  )
+  const [editingCoverPackIdx, setEditingCoverPackIdx] = useState<number | null>(null)
 
   const gamesById = useMemo(() => {
     const map = new Map<string, GameDef>()
@@ -528,7 +593,8 @@ export function ImportPreviewModal({
     const validSelected = parsed.candidates.filter(
       (candidate) => selectedIds.has(candidate.id) && !evaluations.get(candidate.id)?.isBlocked
     )
-    if (validSelected.length === 0) return
+    const activeCoverPlans = coverPackPlans.filter((p) => p.enabled)
+    if (validSelected.length === 0 && activeCoverPlans.length === 0) return
     setSubmitting(true)
     try {
       const items: ImportCommitItem[] = validSelected.map((candidate) => {
@@ -546,7 +612,7 @@ export function ImportPreviewModal({
           ...(overwriteTarget ? { overwriteTarget } : {})
         }
       })
-      await onCommit(items)
+      await onCommit(items, activeCoverPlans)
     } finally {
       setSubmitting(false)
     }
@@ -585,8 +651,21 @@ export function ImportPreviewModal({
   const validSelectedCount = parsed.candidates.filter(
     (c) => selectedIds.has(c.id) && !evaluations.get(c.id)?.isBlocked
   ).length
+  const enabledCoverPackCount = coverPackPlans.filter((p) => p.enabled).length
+  const totalActionCount = validSelectedCount + enabledCoverPackCount
+  const editingPack =
+    editingCoverPackIdx !== null ? detectedCoverPacks[editingCoverPackIdx] ?? null : null
+  const editingPlan =
+    editingCoverPackIdx !== null ? coverPackPlans[editingCoverPackIdx] ?? null : null
+
+  function coverTierLabel(tier: CoverPackTier): string {
+    if (tier === 'original') return t('settings.storage.coverPackTierOriginal')
+    if (tier === 'smooth') return t('settings.storage.coverPackTierSmooth')
+    return t('settings.storage.coverPackTierHd')
+  }
 
   return (
+    <>
     <Modal
       title={modalTitle}
       onClose={() => {
@@ -596,10 +675,17 @@ export function ImportPreviewModal({
       footer={
         <>
           <span className="muted small">
-            {t('importModal.selectedCount', {
-              selected: validSelectedCount,
-              total: parsed.candidates.length
-            })}
+            {parsed.candidates.length > 0
+              ? t('importModal.selectedCount', {
+                  selected: validSelectedCount,
+                  total: parsed.candidates.length
+                })
+              : null}
+            {enabledCoverPackCount > 0 ? (
+              <span style={{ marginLeft: parsed.candidates.length > 0 ? 10 : 0 }}>
+                {t('importModal.coverPackFooterSummary', { count: enabledCoverPackCount })}
+              </span>
+            ) : null}
             {batchConflictIds.size > 0 ? (
               <span className="error-text" style={{ marginLeft: 10 }}>
                 {t('importModal.batchConflictHint')}
@@ -613,16 +699,70 @@ export function ImportPreviewModal({
           <button
             className="btn primary"
             onClick={() => void handleConfirm()}
-            disabled={submitting || validSelectedCount === 0 || batchConflictIds.size > 0}
+            disabled={submitting || totalActionCount === 0 || batchConflictIds.size > 0}
           >
             <Icon name="check" size={15} />
             {submitting
               ? t('importModal.importing')
-              : t('importModal.importButton', { count: validSelectedCount })}
+              : parsed.candidates.length === 0 && enabledCoverPackCount > 0
+                ? t('importModal.coverPackOnlyImportBtn', { count: enabledCoverPackCount })
+                : t('importModal.importButton', { count: validSelectedCount })}
           </button>
         </>
       }
     >
+      {detectedCoverPacks.length > 0 ? (
+        <div className="import-cover-pack-stack">
+          {detectedCoverPacks.map((pack, idx) => {
+            const plan = coverPackPlans[idx]
+            if (!plan) return null
+            const label = pack.packName || t('importModal.coverPackDefaultName')
+            const summaryText = plan.customized
+              ? t('importModal.coverPackCustomSummary', {
+                  count: plan.selections.length,
+                  tier: coverTierLabel(plan.tier)
+                })
+              : t('importModal.coverPackDefaultSummary', {
+                  count: plan.selections.length
+                })
+            return (
+              <div
+                key={`${pack.zipPath}-${idx}`}
+                className={`import-cover-pack-bar${plan.enabled ? ' is-enabled' : ''}`}
+              >
+                <label className="import-cover-pack-toggle">
+                  <input
+                    type="checkbox"
+                    checked={plan.enabled}
+                    disabled={submitting}
+                    onChange={(e) => {
+                      const nextEnabled = e.target.checked
+                      setCoverPackPlans((prev) =>
+                        prev.map((p, i) => (i === idx ? { ...p, enabled: nextEnabled } : p))
+                      )
+                    }}
+                  />
+                  <Icon name="image" size={14} />
+                  <span className="import-cover-pack-name" title={label}>
+                    {label}
+                  </span>
+                </label>
+                <span className="import-cover-pack-summary">{summaryText}</span>
+                <button
+                  type="button"
+                  className="btn ghost tiny-btn"
+                  disabled={submitting}
+                  onClick={() => setEditingCoverPackIdx(idx)}
+                >
+                  {t('importModal.coverPackCustomizeBtn')}
+                </button>
+              </div>
+            )
+          })}
+        </div>
+      ) : null}
+
+      {parsed.candidates.length > 0 ? (
       <div className="import-parse-head">
         <label className="check-row" style={{ padding: 0 }}>
           <input
@@ -699,6 +839,7 @@ export function ImportPreviewModal({
           </div>
         ) : null}
       </div>
+      ) : null}
 
       {parsed.errors.length > 0 ? (
         <div className="import-parse-errors">
@@ -710,11 +851,11 @@ export function ImportPreviewModal({
         </div>
       ) : null}
 
-      {parsed.candidates.length === 0 ? (
+      {parsed.candidates.length === 0 && detectedCoverPacks.length === 0 ? (
         <div className="empty-panel" style={{ marginTop: 12, padding: '28px 16px' }}>
           <p className="muted">{t('importModal.emptyCandidates')}</p>
         </div>
-      ) : (
+      ) : parsed.candidates.length === 0 ? null : (
         <div className="import-candidate-list">
           {parsed.candidates.map((candidate) => {
             const gid = gameAssignments[candidate.id] || game.id
@@ -1118,5 +1259,34 @@ export function ImportPreviewModal({
         </div>
       )}
     </Modal>
+    {editingPack && editingPlan && editingCoverPackIdx !== null ? (
+      <CoverPackImportModal
+        preview={editingPack}
+        games={games}
+        busy={submitting}
+        initialSelectedIds={editingPlan.selectedIds}
+        initialTier={editingPlan.tier}
+        confirmLabel={t('importModal.coverPackApplyDraft')}
+        onClose={() => setEditingCoverPackIdx(null)}
+        onConfirm={async (selections, meta) => {
+          setCoverPackPlans((prev) =>
+            prev.map((p, i) =>
+              i === editingCoverPackIdx
+                ? {
+                    ...p,
+                    enabled: selections.length > 0,
+                    selections,
+                    selectedIds: meta.selectedIds,
+                    tier: meta.tier,
+                    customized: true
+                  }
+                : p
+            )
+          )
+          setEditingCoverPackIdx(null)
+        }}
+      />
+    ) : null}
+    </>
   )
 }

@@ -6,6 +6,16 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [4.0.0-beta.2] - 2026-12-28
+
+### Added
+
+- **Direct Drag-and-Drop Recognition for ModDeck Cover Packs**: Dragging a ModDeck character avatar pack `.zip` (marked with `"format": "moddeck-cover-pack"` or a valid v1/v2 manifest containing `packName` and non-empty `games`) directly into the main window—standalone or mixed alongside regular mods—now detects it automatically without extracting it as a mod, pins a concise single-line bar at the top of **Import Preview**, defaults to non-overwrite import for configured games only, and offers a **Customize** button that opens the interactive tier/checkbox selector in draft mode.
+
+### Changed
+
+- **Relocated Cover Pack Card to Import & Scan**: Moved the **Character Avatar Pack (Cover Pack)** entry in Settings from **Storage & Backups** to **Import & Scan** alongside other import controls.
+
 ## [4.0.0-beta.1] - 2026-12-27
 
 ### Added

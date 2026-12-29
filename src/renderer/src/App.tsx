@@ -22,7 +22,7 @@ import { ConflictAuditModal } from './components/ConflictAuditModal'
 import { EditCharacterModal } from './components/EditCharacterModal'
 import { Icon } from './components/Icon'
 import { ImportPasswordModal, type PasswordPromptItem } from './components/ImportPasswordModal'
-import { ImportPreviewModal } from './components/ImportPreviewModal'
+import { ImportPreviewModal, type CoverPackImportPlan } from './components/ImportPreviewModal'
 import { Modal } from './components/Modal'
 import { RosterPresetModal } from './components/RosterPresetModal'
 import { CharacterView } from './views/CharacterView'
@@ -132,10 +132,19 @@ export default function App() {
 
   useEffect(() => {
     const resetDropActive = () => setDropActive(false)
+    const preventFileNav = (event: globalThis.DragEvent) => {
+      if (Array.from(event.dataTransfer?.types || []).includes('Files')) {
+        event.preventDefault()
+      }
+    }
+    window.addEventListener('dragover', preventFileNav)
+    window.addEventListener('drop', preventFileNav)
     window.addEventListener('drop', resetDropActive, true)
     window.addEventListener('dragend', resetDropActive, true)
     window.addEventListener('blur', resetDropActive)
     return () => {
+      window.removeEventListener('dragover', preventFileNav)
+      window.removeEventListener('drop', preventFileNav)
       window.removeEventListener('drop', resetDropActive, true)
       window.removeEventListener('dragend', resetDropActive, true)
       window.removeEventListener('blur', resetDropActive)
@@ -635,7 +644,7 @@ export default function App() {
         return
       }
       setPasswordPrompt(null)
-      if (parsed.candidates.length === 0) {
+      if (parsed.candidates.length === 0 && (parsed.coverPacks?.length ?? 0) === 0) {
         await window.moddeck.importDiscard(parsed.sessionId)
         void cleanupStagedDrops(paths)
         const msg = parsed.errors[0]?.message || t('common.noModsFoundInImport')
@@ -662,47 +671,90 @@ export default function App() {
     await openImportPreview(paths, targetCharacter)
   }
 
-  async function commitParsedImport(items: ImportCommitItem[]) {
+  async function commitParsedImport(
+    items: ImportCommitItem[],
+    coverPackPlans: CoverPackImportPlan[] = []
+  ) {
     if (!snapshot || !parsedImport) return
     const gameId = snapshot.game.id
     const sessionId = parsedImport.result.sessionId
+    const activeCoverPlans = coverPackPlans.filter((p) => p.enabled)
     setBusy(true)
     try {
-      const result = await window.moddeck.importCommit({
-        sessionId,
-        gameId,
-        items
-      })
-      setParsedImport(null)
-      const failed = result.items.filter((item) => !item.ok)
-      if (result.importedMods > 0) {
-        const created =
-          result.createdCharacters.length > 0
-            ? t('common.createdCharactersSummary', { chars: result.createdCharacters.join('、') })
-            : ''
-        const affected = result.affectedGames ?? []
-        const hasOtherGame = affected.some((gid) => gid !== gameId)
-        if (hasOtherGame) {
-          const gameNames = affected
-            .map((gid) => {
-              const gDef = boot?.games.find((g) => g.id === gid)
-              return gDef ? getLocaleGameShortName(gDef, effectiveLocale) : gid
-            })
-            .join('、')
-          notify(
-            t('common.importedModsMultiGameSummary', {
-              count: result.importedMods,
-              games: gameNames,
-              created
-            })
-          )
+      let importedMods = 0
+      let failedCount = 0
+      let firstError: string | undefined
+      let totalCoversMatched = 0
+      let totalCoversSkipped = 0
+
+      // Commit cover packs BEFORE importCommit so importCommit cleaning session.drop_dirs
+      // never deletes a staged cover pack ZIP before commitCoverPack finishes reading it.
+      for (const plan of activeCoverPlans) {
+        if (plan.selections.length === 0) continue
+        const res = await window.moddeck.commitCoverPack(plan.zipPath, plan.selections)
+        if (!res.ok) {
+          failedCount += 1
+          firstError = firstError ?? res.error
         } else {
-          notify(t('common.importedModsSummary', { count: result.importedMods, created }))
+          totalCoversMatched += res.matchedCount
+          totalCoversSkipped += res.skippedCount
         }
       }
-      if (failed.length > 0) {
-        notify(failed[0].message || t('common.someImportsFailed'), 'err')
-      } else if (result.importedMods === 0) {
+
+      if (items.length > 0) {
+        const result = await window.moddeck.importCommit({
+          sessionId,
+          gameId,
+          items
+        })
+        importedMods = result.importedMods
+        const failed = result.items.filter((item) => !item.ok)
+        failedCount += failed.length
+        firstError = firstError ?? failed[0]?.message
+        if (result.importedMods > 0) {
+          const created =
+            result.createdCharacters.length > 0
+              ? t('common.createdCharactersSummary', { chars: result.createdCharacters.join('、') })
+              : ''
+          const affected = result.affectedGames ?? []
+          const hasOtherGame = affected.some((gid) => gid !== gameId)
+          if (hasOtherGame) {
+            const gameNames = affected
+              .map((gid) => {
+                const gDef = boot?.games.find((g) => g.id === gid)
+                return gDef ? getLocaleGameShortName(gDef, effectiveLocale) : gid
+              })
+              .join('、')
+            notify(
+              t('common.importedModsMultiGameSummary', {
+                count: result.importedMods,
+                games: gameNames,
+                created
+              })
+            )
+          } else {
+            notify(t('common.importedModsSummary', { count: result.importedMods, created }))
+          }
+        }
+      } else {
+        await window.moddeck.importDiscard(sessionId).catch(() => undefined)
+      }
+
+      setParsedImport(null)
+      if (activeCoverPlans.length > 0 && failedCount === 0) {
+        if (totalCoversMatched > 0 || importedMods === 0) {
+          notify(
+            t('importModal.coverPackCommittedToast', {
+              matched: totalCoversMatched,
+              skipped: totalCoversSkipped
+            }),
+            totalCoversMatched > 0 ? 'ok' : 'info'
+          )
+        }
+      }
+      if (failedCount > 0) {
+        notify(firstError || t('common.someImportsFailed'), 'err')
+      } else if (importedMods === 0 && activeCoverPlans.length === 0) {
         notify(t('common.noContentImported'), 'info')
       }
       const snap = await refreshSnapshot(gameId)

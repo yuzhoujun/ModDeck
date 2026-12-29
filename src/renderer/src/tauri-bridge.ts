@@ -42,27 +42,71 @@ import type {
   UpdateInstallResult
 } from '../../shared/types'
 
+const DROP_CHUNK_BYTES = 8 * 1024 * 1024
+const MAX_DROP_STAGING_BYTES = 4 * 1024 * 1024 * 1024
+
+function makeDropSessionId(): string {
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+}
+
+async function stageFileInChunks(
+  file: File,
+  sessionId: string,
+  relPath?: string
+): Promise<string> {
+  let stagedPath = ''
+  if (file.size === 0) {
+    if (!relPath) return ''
+    return await invoke<string>('stage_dropped_folder_file', new ArrayBuffer(0), {
+      headers: {
+        'x-drop-session': sessionId,
+        'x-rel-path': encodeURIComponent(relPath),
+        'x-append': '0'
+      }
+    })
+  }
+  for (let offset = 0; offset < file.size; offset += DROP_CHUNK_BYTES) {
+    const end = Math.min(file.size, offset + DROP_CHUNK_BYTES)
+    const buffer = await file.slice(offset, end).arrayBuffer()
+    const appendHeader = offset > 0 ? '1' : '0'
+    if (relPath) {
+      stagedPath = await invoke<string>('stage_dropped_folder_file', buffer, {
+        headers: {
+          'x-drop-session': sessionId,
+          'x-rel-path': encodeURIComponent(relPath),
+          'x-append': appendHeader
+        }
+      })
+    } else {
+      stagedPath = await invoke<string>('stage_dropped_file_chunk', buffer, {
+        headers: {
+          'x-drop-session': sessionId,
+          'x-file-name': encodeURIComponent(file.name),
+          'x-append': appendHeader
+        }
+      })
+    }
+  }
+  return stagedPath
+}
+
 /**
  * Resolves a local path for a dropped File; in Tauri WebView2 (with HTML5 drag-drop enabled),
- * `File.path` is unavailable so non-empty dropped files are staged into the backend temp dir.
+ * `File.path` is unavailable so dropped files are streamed in 8 MiB chunks into backend tmp
+ * to avoid WebView2/IPC OOM crashes on large archives.
  */
 export async function resolveDroppedFilePath(file: File): Promise<string> {
   const direct = window.moddeck?.getPathForFile(file) || ''
   if (direct) return direct
   if (typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window && file.size > 0) {
     try {
-      const buffer = await file.arrayBuffer()
-      return await invoke<string>('stage_dropped_file', buffer, {
-        headers: { 'x-file-name': encodeURIComponent(file.name) }
-      })
+      return await stageFileInChunks(file, makeDropSessionId())
     } catch {
       return ''
     }
   }
   return ''
 }
-
-const MAX_DROP_STAGING_BYTES = 2 * 1024 * 1024 * 1024
 
 interface CollectedDropDirFile {
   relPath: string
@@ -132,13 +176,19 @@ export async function resolveDroppedItems(
 
   const hasDirs = captured.some((item) => item.kind === 'dir')
   if (!hasDirs) {
-    const paths = (
-      await Promise.all(
-        captured
-          .filter((item): item is { kind: 'file'; file: File } => item.kind === 'file')
-          .map((item) => resolveDroppedFilePath(item.file))
-      )
-    ).filter((item): item is string => Boolean(item))
+    let totalBytes = 0
+    for (const item of captured) {
+      if (item.kind === 'file') totalBytes += item.file.size
+    }
+    if (totalBytes > MAX_DROP_STAGING_BYTES) {
+      return { paths: [], tooLarge: true }
+    }
+    const paths: string[] = []
+    for (const item of captured) {
+      if (item.kind !== 'file') continue
+      const resolved = await resolveDroppedFilePath(item.file)
+      if (resolved) paths.push(resolved)
+    }
     return { paths }
   }
 
@@ -160,17 +210,11 @@ export async function resolveDroppedItems(
   }
 
   const paths: string[] = []
-  const sessionId = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+  const sessionId = makeDropSessionId()
   for (const batch of dirFileBatches) {
     let stagedRoot = ''
     for (const item of batch.files) {
-      const buffer = await item.file.arrayBuffer()
-      stagedRoot = await invoke<string>('stage_dropped_folder_file', buffer, {
-        headers: {
-          'x-drop-session': sessionId,
-          'x-rel-path': encodeURIComponent(item.relPath)
-        }
-      })
+      stagedRoot = await stageFileInChunks(item.file, sessionId, item.relPath)
     }
     if (stagedRoot) paths.push(stagedRoot)
   }

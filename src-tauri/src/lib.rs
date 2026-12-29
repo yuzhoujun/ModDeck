@@ -2702,6 +2702,52 @@ async fn stage_dropped_file(
 }
 
 #[tauri::command]
+async fn stage_dropped_file_chunk(
+    state: State<'_, AppState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<String, String> {
+    let base_dir = {
+        let guard = state.0.lock().expect("state lock");
+        guard.base_dir.clone()
+    };
+
+    let (session_id, file_name, append, bytes): (String, String, bool, Vec<u8>) =
+        match request.body() {
+            tauri::ipc::InvokeBody::Raw(raw) => {
+                let session_id = request
+                    .headers()
+                    .get("x-drop-session")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                let encoded_name = request
+                    .headers()
+                    .get("x-file-name")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("dropped.zip");
+                let decoded = percent_encoding::percent_decode_str(encoded_name)
+                    .decode_utf8_lossy()
+                    .into_owned();
+                let append = matches!(
+                    request.headers().get("x-append").and_then(|v| v.to_str().ok()),
+                    Some("1") | Some("true")
+                );
+                (session_id, decoded, append, raw.clone())
+            }
+            tauri::ipc::InvokeBody::Json(_) => {
+                return Err("Expected raw bytes payload for stage_dropped_file_chunk".to_string());
+            }
+        };
+
+    let path = tauri::async_runtime::spawn_blocking(move || {
+        imports::stage_dropped_file_chunk(&base_dir, &session_id, &file_name, append, &bytes)
+    })
+    .await
+    .map_err(|e| format!("Drop chunk staging failed: {e}"))??;
+    Ok(path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
 async fn stage_dropped_folder_file(
     state: State<'_, AppState>,
     request: tauri::ipc::Request<'_>,
@@ -2711,31 +2757,36 @@ async fn stage_dropped_folder_file(
         guard.base_dir.clone()
     };
 
-    let (session_id, rel_path, bytes): (String, String, Vec<u8>) = match request.body() {
-        tauri::ipc::InvokeBody::Raw(raw) => {
-            let session_id = request
-                .headers()
-                .get("x-drop-session")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("")
-                .to_string();
-            let encoded_rel = request
-                .headers()
-                .get("x-rel-path")
-                .and_then(|v| v.to_str().ok())
-                .unwrap_or("");
-            let rel_path = percent_encoding::percent_decode_str(encoded_rel)
-                .decode_utf8_lossy()
-                .into_owned();
-            (session_id, rel_path, raw.clone())
-        }
-        tauri::ipc::InvokeBody::Json(_) => {
-            return Err("Expected raw bytes payload for stage_dropped_folder_file".to_string());
-        }
-    };
+    let (session_id, rel_path, append, bytes): (String, String, bool, Vec<u8>) =
+        match request.body() {
+            tauri::ipc::InvokeBody::Raw(raw) => {
+                let session_id = request
+                    .headers()
+                    .get("x-drop-session")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                let encoded_rel = request
+                    .headers()
+                    .get("x-rel-path")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                let rel_path = percent_encoding::percent_decode_str(encoded_rel)
+                    .decode_utf8_lossy()
+                    .into_owned();
+                let append = matches!(
+                    request.headers().get("x-append").and_then(|v| v.to_str().ok()),
+                    Some("1") | Some("true")
+                );
+                (session_id, rel_path, append, raw.clone())
+            }
+            tauri::ipc::InvokeBody::Json(_) => {
+                return Err("Expected raw bytes payload for stage_dropped_folder_file".to_string());
+            }
+        };
 
     let root_path = tauri::async_runtime::spawn_blocking(move || {
-        imports::stage_dropped_folder_file(&base_dir, &session_id, &rel_path, &bytes)
+        imports::stage_dropped_folder_file_chunk(&base_dir, &session_id, &rel_path, append, &bytes)
     })
     .await
     .map_err(|e| format!("Drop folder staging failed: {e}"))??;
@@ -5415,6 +5466,7 @@ pub fn run() {
             pick_import_folder,
             pick_import_folders,
             stage_dropped_file,
+            stage_dropped_file_chunk,
             stage_dropped_folder_file,
             cleanup_staged_drops,
             import_parse,

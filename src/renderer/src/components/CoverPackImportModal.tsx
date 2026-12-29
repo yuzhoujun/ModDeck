@@ -31,14 +31,23 @@ export function CoverPackImportModal({
   preview,
   games,
   busy,
+  initialSelectedIds,
+  initialTier,
+  confirmLabel,
   onClose,
   onConfirm
 }: {
   preview: CoverPackPreviewResult
   games: GameDef[]
   busy: boolean
+  initialSelectedIds?: string[]
+  initialTier?: CoverPackTier
+  confirmLabel?: string
   onClose: () => void
-  onConfirm: (selections: CoverPackCommitItem[]) => Promise<void>
+  onConfirm: (
+    selections: CoverPackCommitItem[],
+    meta: { selectedIds: string[]; tier: CoverPackTier }
+  ) => Promise<void>
 }) {
   const { t, effectiveLocale } = useI18n()
 
@@ -49,18 +58,46 @@ export function CoverPackImportModal({
   }, [preview.availableTiers])
 
   const [selectedTier, setSelectedTier] = useState<CoverPackTier>(() => {
+    if (initialTier && availableTiers.includes(initialTier)) return initialTier
     if (availableTiers.includes('hd')) return 'hd'
     return availableTiers[0] ?? 'hd'
   })
 
   // Default: missing-cover items checked, existing-cover items unchecked
   const [checkedIds, setCheckedIds] = useState<Set<string>>(() => {
+    if (initialSelectedIds) {
+      const valid = new Set(preview.items.map((i) => i.id))
+      return new Set(initialSelectedIds.filter((id) => valid.has(id)))
+    }
     const init = new Set<string>()
     for (const item of preview.items) {
       if (!item.hasExistingCover) init.add(item.id)
     }
     return init
   })
+
+  const [collapsedGames, setCollapsedGames] = useState<Set<string>>(() => new Set())
+
+  function toggleGameCollapsed(gid: string) {
+    setCollapsedGames((prev) => {
+      const next = new Set(prev)
+      if (next.has(gid)) next.delete(gid)
+      else next.add(gid)
+      return next
+    })
+  }
+
+  function setGroupChecked(items: CoverPackPreviewItem[], checked: boolean) {
+    if (items.length === 0) return
+    setCheckedIds((prev) => {
+      const next = new Set(prev)
+      for (const i of items) {
+        if (checked) next.add(i.id)
+        else next.delete(i.id)
+      }
+      return next
+    })
+  }
 
   const groupedGames = useMemo(() => {
     const map = new Map<string, CoverPackPreviewItem[]>()
@@ -151,7 +188,10 @@ export function CoverPackImportModal({
         zipPath: variant.zipPath
       })
     }
-    await onConfirm(selections)
+    await onConfirm(selections, {
+      selectedIds: Array.from(checkedIds),
+      tier: selectedTier
+    })
   }
 
   return (
@@ -179,13 +219,13 @@ export function CoverPackImportModal({
           <button
             type="button"
             className="btn primary"
-            disabled={busy || selectedCount === 0}
+            disabled={busy || (confirmLabel ? false : selectedCount === 0)}
             onClick={() => void handleConfirm()}
           >
             <Icon name="upload" size={14} />
             {busy
               ? t('common.importing')
-              : t('settings.storage.coverPackConfirmBtn', { count: selectedCount })}
+              : (confirmLabel ?? t('settings.storage.coverPackConfirmBtn', { count: selectedCount }))}
           </button>
         </>
       }
@@ -261,42 +301,91 @@ export function CoverPackImportModal({
         </div>
       </div>
 
-      <div
-        style={{
-          maxHeight: '52vh',
-          overflowY: 'auto',
-          display: 'flex',
-          flexDirection: 'column',
-          gap: '14px',
-          paddingRight: '4px'
-        }}
-      >
+      <div className="cover-pack-groups">
         {groupedGames.map(([gid, items]) => {
           const gameDef = games.find((g) => g.id === gid)
           const gameTitle = gameDef ? getLocaleGameShortName(gameDef, effectiveLocale) : gid
+          const accent = gameDef?.accent || '#a78bfa'
+          const isCollapsed = collapsedGames.has(gid)
+          const gameMissing = items.filter((i) => !i.hasExistingCover)
+          const gameExisting = items.filter((i) => i.hasExistingCover)
+          const gameSelectedCount = items.filter((i) => checkedIds.has(i.id)).length
           return (
-            <div key={gid}>
+            <div key={gid} className={`cover-pack-group${isCollapsed ? ' is-collapsed' : ''}`}>
               <div
-                className="small"
-                style={{
-                  fontWeight: 600,
-                  color: '#cbd5e1',
-                  marginBottom: '8px',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '8px'
+                className="cover-pack-group-head"
+                role="button"
+                tabIndex={0}
+                aria-expanded={!isCollapsed}
+                onClick={() => toggleGameCollapsed(gid)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    toggleGameCollapsed(gid)
+                  }
                 }}
               >
-                <span>{gameTitle}</span>
-                <span className="muted">({items.length})</span>
+                <div className="cover-pack-group-left">
+                  <span className={`cover-pack-chevron${isCollapsed ? '' : ' is-open'}`}>
+                    <Icon name="chevronRight" size={13} />
+                  </span>
+                  <span
+                    className="cover-pack-game-pill"
+                    style={{
+                      borderColor: `${accent}55`,
+                      background: `${accent}1a`,
+                      color: '#f1f5f9'
+                    }}
+                  >
+                    <span className="cover-pack-game-dot" style={{ background: accent }} />
+                    <span>{gameTitle}</span>
+                  </span>
+                  <span className="muted small">
+                    {t('settings.storage.coverPackGameSelectedCount', {
+                      selected: gameSelectedCount,
+                      total: items.length
+                    })}
+                  </span>
+                </div>
+                <div
+                  className="cover-pack-group-actions"
+                  onClick={(e) => e.stopPropagation()}
+                  onKeyDown={(e) => e.stopPropagation()}
+                >
+                  <button
+                    type="button"
+                    className="btn ghost tiny-btn"
+                    onClick={() => setGroupChecked(items, true)}
+                  >
+                    {t('settings.storage.coverPackSelectAll')}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn ghost tiny-btn"
+                    onClick={() => setGroupChecked(items, false)}
+                  >
+                    {t('settings.storage.coverPackSelectNone')}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn ghost tiny-btn"
+                    disabled={gameMissing.length === 0}
+                    onClick={() => toggleGroup(gameMissing)}
+                  >
+                    {t('settings.storage.coverPackToggleMissingShort')} ({gameMissing.length})
+                  </button>
+                  <button
+                    type="button"
+                    className="btn ghost tiny-btn"
+                    disabled={gameExisting.length === 0}
+                    onClick={() => toggleGroup(gameExisting)}
+                  >
+                    {t('settings.storage.coverPackToggleExistingShort')} ({gameExisting.length})
+                  </button>
+                </div>
               </div>
-              <div
-                style={{
-                  display: 'grid',
-                  gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))',
-                  gap: '8px'
-                }}
-              >
+              {!isCollapsed ? (
+              <div className="cover-pack-group-grid">
                 {items.map((item) => {
                   const checked = checkedIds.has(item.id)
                   const variant = resolveTierVariant(item, selectedTier)
@@ -391,6 +480,7 @@ export function CoverPackImportModal({
                   )
                 })}
               </div>
+              ) : null}
             </div>
           )
         })}

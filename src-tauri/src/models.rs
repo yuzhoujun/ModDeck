@@ -908,6 +908,8 @@ pub struct ImportParseResult {
     pub session_id: String,
     pub candidates: Vec<ImportCandidate>,
     pub errors: Vec<ImportParseError>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cover_packs: Vec<CoverPackPreviewResult>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

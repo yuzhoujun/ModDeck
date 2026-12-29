@@ -4,24 +4,26 @@
   "games": {
     "wuthering-waves": [
       {
-        "zh": "男主",
-        "en": "Rover",
-        "pinyin": "nanzhu",
+        "zh": "男漂泊者",
+        "en": "RoverMale",
+        "pinyin": "nanpiaobozhe",
         "aliases": [
-          "RoverMale",
+          "男主",
+          "男漂",
           "漂泊者",
-          "男漂泊者",
+          "Rover",
           "piaobozhe"
         ]
       },
       {
-        "zh": "女主",
-        "en": "RoverF",
-        "pinyin": "nvzhu",
+        "zh": "女漂泊者",
+        "en": "RoverFemale",
+        "pinyin": "nvpiaobozhe",
         "aliases": [
-          "RoverFemale",
-          "女漂泊者",
+          "女主",
+          "女漂",
           "漂泊者",
+          "RoverF",
           "Rover",
           "piaobozhe"
         ]
@@ -513,26 +515,29 @@
     ],
     "honkai-star-rail": [
       {
-        "zh": "男主",
+        "zh": "穹",
         "en": "Caelus",
-        "pinyin": "nanzhu",
+        "pinyin": "qiong",
         "aliases": [
-          "穹",
-          "qiong",
-          "TrailblazerMale",
+          "男主",
+          "男开拓者",
+          "男开",
           "开拓者",
+          "TrailblazerMale",
           "Trailblazer"
         ]
       },
       {
-        "zh": "女主",
+        "zh": "星",
         "en": "Stelle",
-        "pinyin": "nvzhu",
+        "pinyin": "xing",
         "aliases": [
-          "星",
-          "xing",
-          "Trailblazer",
-          "开拓者"
+          "女主",
+          "女开拓者",
+          "女开",
+          "开拓者",
+          "TrailblazerFemale",
+          "Trailblazer"
         ]
       },
       {
@@ -1231,22 +1236,24 @@
     ],
     "zzz": [
       {
-        "zh": "男主",
+        "zh": "哲",
         "en": "Wise",
-        "pinyin": "nanzhu",
+        "pinyin": "zhe",
         "aliases": [
-          "哲",
-          "zhe"
+          "男主",
+          "绳匠男",
+          "ProxyMale"
         ]
       },
       {
-        "zh": "女主",
+        "zh": "铃",
         "en": "Belle",
-        "pinyin": "nvzhu",
+        "pinyin": "ling",
         "aliases": [
-          "铃",
+          "女主",
           "玲",
-          "ling"
+          "绳匠女",
+          "ProxyFemale"
         ]
       },
       {
@@ -1837,8 +1844,10 @@
         "en": "EndministratorMale",
         "pinyin": "nanzhu",
         "aliases": [
-          "Endministrator",
+          "男管理员",
+          "男管",
           "管理员",
+          "Endministrator",
           "Endmin"
         ]
       },
@@ -1847,9 +1856,11 @@
         "en": "EndministratorFemale",
         "pinyin": "nvzhu",
         "aliases": [
-          "EndministratorF",
-          "Endministrator",
+          "女管理员",
+          "女管",
           "管理员",
+          "Endministrator",
+          "EndministratorF",
           "Endmin"
         ]
       },
@@ -2144,23 +2155,25 @@
     "neverness-to-everness": [
       {
         "zh": "男主",
-        "en": "Zero (Male)",
+        "en": "ZeroMale",
         "pinyin": "nanzhu",
         "aliases": [
+          "男零",
           "零",
+          "Zero (Male)",
           "zero-male",
-          "ZeroMale",
           "Zero"
         ]
       },
       {
         "zh": "女主",
-        "en": "Zero (Female)",
+        "en": "ZeroFemale",
         "pinyin": "nvzhu",
         "aliases": [
+          "女零",
           "零",
+          "Zero (Female)",
           "zero-female",
-          "ZeroFemale",
           "Zero"
         ]
       },
@@ -2727,6 +2740,1165 @@
         "pinyin": "qita",
         "aliases": [
           "Other"
+        ],
+        "kind": "utility"
+      }
+    ],
+    "genshin-impact": [
+      {
+        "zh": "空",
+        "en": "Aether",
+        "pinyin": "kong",
+        "aliases": [
+          "男主",
+          "男旅行者",
+          "男旅",
+          "旅行者",
+          "TravelerMale",
+          "Traveler",
+          "PlayerBoy"
+        ]
+      },
+      {
+        "zh": "荧",
+        "en": "Lumine",
+        "pinyin": "ying",
+        "aliases": [
+          "女主",
+          "女旅行者",
+          "女旅",
+          "旅行者",
+          "TravelerFemale",
+          "Traveler",
+          "PlayerGirl"
+        ]
+      },
+      {
+        "zh": "神里绫华",
+        "en": "Kamisato Ayaka",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "琴",
+        "en": "Jean",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "丽莎",
+        "en": "Lisa",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "芭芭拉",
+        "en": "Barbara",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "凯亚",
+        "en": "Kaeya",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "迪卢克",
+        "en": "Diluc",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "雷泽",
+        "en": "Razor",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "安柏",
+        "en": "Amber",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "温迪",
+        "en": "Venti",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "香菱",
+        "en": "Xiangling",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "北斗",
+        "en": "Beidou",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "行秋",
+        "en": "Xingqiu",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "魈",
+        "en": "Xiao",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "凝光",
+        "en": "Ningguang",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "可莉",
+        "en": "Klee",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "钟离",
+        "en": "Zhongli",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "菲谢尔",
+        "en": "Fischl",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "班尼特",
+        "en": "Bennett",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "达达利亚",
+        "en": "Tartaglia",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "诺艾尔",
+        "en": "Noelle",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "七七",
+        "en": "Qiqi",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "重云",
+        "en": "Chongyun",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "甘雨",
+        "en": "Ganyu",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "阿贝多",
+        "en": "Albedo",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "迪奥娜",
+        "en": "Diona",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "莫娜",
+        "en": "Mona",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "刻晴",
+        "en": "Keqing",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "砂糖",
+        "en": "Sucrose",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "辛焱",
+        "en": "Xinyan",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "罗莎莉亚",
+        "en": "Rosaria",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "胡桃",
+        "en": "Hu Tao",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "枫原万叶",
+        "en": "Kaedehara Kazuha",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "烟绯",
+        "en": "Yanfei",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "宵宫",
+        "en": "Yoimiya",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "托马",
+        "en": "Thoma",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "优菈",
+        "en": "Eula",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "雷电将军",
+        "en": "Raiden Shogun",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "早柚",
+        "en": "Sayu",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "珊瑚宫心海",
+        "en": "Sangonomiya Kokomi",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "五郎",
+        "en": "Gorou",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "九条裟罗",
+        "en": "Kujou Sara",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "荒泷一斗",
+        "en": "Arataki Itto",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "八重神子",
+        "en": "Yae Miko",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "鹿野院平藏",
+        "en": "Shikanoin Heizou",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "夜兰",
+        "en": "Yelan",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "绮良良",
+        "en": "Kirara",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "埃洛伊",
+        "en": "Aloy",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "申鹤",
+        "en": "Shenhe",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "云堇",
+        "en": "Yun Jin",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "久岐忍",
+        "en": "Kuki Shinobu",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "神里绫人",
+        "en": "Kamisato Ayato",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "柯莱",
+        "en": "Collei",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "多莉",
+        "en": "Dori",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "提纳里",
+        "en": "Tighnari",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "妮露",
+        "en": "Nilou",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "赛诺",
+        "en": "Cyno",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "坎蒂丝",
+        "en": "Candace",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "纳西妲",
+        "en": "Nahida",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "莱依拉",
+        "en": "Layla",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "流浪者",
+        "en": "Wanderer",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "珐露珊",
+        "en": "Faruzan",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "瑶瑶",
+        "en": "Yaoyao",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "艾尔海森",
+        "en": "Alhaitham",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "迪希雅",
+        "en": "Dehya",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "米卡",
+        "en": "Mika",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "卡维",
+        "en": "Kaveh",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "白术",
+        "en": "Baizhu",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "琳妮特",
+        "en": "Lynette",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "林尼",
+        "en": "Lyney",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "菲米尼",
+        "en": "Freminet",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "莱欧斯利",
+        "en": "Wriothesley",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "那维莱特",
+        "en": "Neuvillette",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "夏洛蒂",
+        "en": "Charlotte",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "芙宁娜",
+        "en": "Furina",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "夏沃蕾",
+        "en": "Chevreuse",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "娜维娅",
+        "en": "Navia",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "嘉明",
+        "en": "Gaming",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "闲云",
+        "en": "Xianyun",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "千织",
+        "en": "Chiori",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "希格雯",
+        "en": "Sigewinne",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "阿蕾奇诺",
+        "en": "Arlecchino",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "赛索斯",
+        "en": "Sethos",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "克洛琳德",
+        "en": "Clorinde",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "艾梅莉埃",
+        "en": "Emilie",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "卡齐娜",
+        "en": "Kachina",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "基尼奇",
+        "en": "Kinich",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "玛拉妮",
+        "en": "Mualani",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "希诺宁",
+        "en": "Xilonen",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "恰斯卡",
+        "en": "Chasca",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "欧洛伦",
+        "en": "Ororon",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "玛薇卡",
+        "en": "Mavuika",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "茜特菈莉",
+        "en": "Citlali",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "蓝砚",
+        "en": "Lan Yan",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "梦见月瑞希",
+        "en": "Yumemizuki Mizuki",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "伊安珊",
+        "en": "Iansan",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "瓦雷莎",
+        "en": "Varesa",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "爱可菲",
+        "en": "Escoffier",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "伊法",
+        "en": "Ifa",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "丝柯克",
+        "en": "Skirk",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "塔利雅",
+        "en": "Dahlia",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "伊涅芙",
+        "en": "Ineffa",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "奇偶·男性",
+        "en": "Manekin",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "奇偶·女性",
+        "en": "Manekina",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "菈乌玛",
+        "en": "Lauma",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "菲林斯",
+        "en": "Flins",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "爱诺",
+        "en": "Aino",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "奈芙尔",
+        "en": "Nefer",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "杜林",
+        "en": "Durin",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "雅珂达",
+        "en": "Jahoda",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "哥伦比娅",
+        "en": "Columbina",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "兹白",
+        "en": "Zibai",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "叶洛亚",
+        "en": "Illuga",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "法尔伽",
+        "en": "Varka",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "洛恩",
+        "en": "Lohen",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "莉奈娅",
+        "en": "Linnea",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "尼可",
+        "en": "Nicole",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "布伦妮",
+        "en": "Prune",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "桑多涅",
+        "en": "Sandrone",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "米提亚",
+        "en": "Mitya",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "瓦列里",
+        "en": "Valeriy",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "沃雅妮莎",
+        "en": "Vodyanitsa",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "薇斯纳",
+        "en": "Vesna",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "达妮卡",
+        "en": "Danica",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "阿罗夏",
+        "en": "Alyosha",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "安娜丝塔夏",
+        "en": "Anastasya",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "奥黛塔",
+        "en": "Odette",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "武器",
+        "en": "Weapon",
+        "pinyin": "",
+        "aliases": [
+          "wuqi",
+          "weapons"
+        ],
+        "kind": "utility"
+      },
+      {
+        "zh": "UI",
+        "en": "UI",
+        "pinyin": "",
+        "aliases": [
+          "ui",
+          "hud",
+          "interface"
+        ],
+        "kind": "utility"
+      },
+      {
+        "zh": "功能",
+        "en": "Utility",
+        "pinyin": "",
+        "aliases": [
+          "gongneng",
+          "util",
+          "tools"
+        ],
+        "kind": "utility"
+      },
+      {
+        "zh": "大世界",
+        "en": "OpenWorld",
+        "pinyin": "",
+        "aliases": [
+          "dashijie",
+          "world",
+          "environment"
+        ],
+        "kind": "utility"
+      },
+      {
+        "zh": "NPC",
+        "en": "NPC",
+        "pinyin": "",
+        "aliases": [
+          "npc"
+        ],
+        "kind": "utility"
+      },
+      {
+        "zh": "其他",
+        "en": "Misc",
+        "pinyin": "",
+        "aliases": [
+          "qita",
+          "other",
+          "others"
+        ],
+        "kind": "utility"
+      }
+    ],
+    "honkai-impact-3": [
+      {
+        "zh": "寻梦者",
+        "en": "Dreamseeker",
+        "pinyin": "xunmengzhe",
+        "aliases": [
+          "女寻梦者",
+          "女主",
+          "男寻梦者",
+          "男主"
+        ]
+      },
+      {
+        "zh": "希儿",
+        "en": "",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "雷电芽衣",
+        "en": "",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "丽塔",
+        "en": "",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "爱莉希雅",
+        "en": "",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "科拉莉",
+        "en": "",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "埃尔德什",
+        "en": "",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "李素裳",
+        "en": "",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "琪亚娜",
+        "en": "",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "幽兰黛尔",
+        "en": "",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "花火",
+        "en": "",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "薇塔",
+        "en": "",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "德丽莎",
+        "en": "",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "松雀",
+        "en": "",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "「灯」",
+        "en": "",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "瑟莉姆",
+        "en": "",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "希娜狄雅",
+        "en": "",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "符华",
+        "en": "Fu Hua",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "官网格蕾修",
+        "en": "Griseo",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "西琳",
+        "en": "Sirin",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "时雨绮罗",
+        "en": "ShigureKira",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "米丝忒琳",
+        "en": "Misteln Schariac",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "普罗米修斯",
+        "en": "PROMETHEUS",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "苏莎娜",
+        "en": "Susannah",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "芽衣",
+        "en": "Raiden Mei",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "布洛妮娅",
+        "en": "Bronya Zaychik",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "爱衣·休伯利安Λ",
+        "en": "Ai Hyperion Λ",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "维尔薇",
+        "en": "Vill-V",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "阿波尼亚",
+        "en": "Aponia",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "伊甸",
+        "en": "Eden",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "帕朵菲莉丝",
+        "en": "Pardofelis",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "卡萝尔",
+        "en": "Carole Pepper",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "梅比乌斯",
+        "en": "Mobius",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "娜塔莎·希奥拉",
+        "en": "Natasha Cioara",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "菲谢尔",
+        "en": "Fischl",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "萝莎莉娅",
+        "en": "Rozaliya Olenyeva",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "八重樱",
+        "en": "Yae Sakura",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "莉莉娅",
+        "en": "Liliya Olenyeva",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "卡莲",
+        "en": "Kallen Kaslana",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "姬子",
+        "en": "Murata Himeko",
+        "pinyin": "",
+        "aliases": []
+      },
+      {
+        "zh": "武器",
+        "en": "Weapon",
+        "pinyin": "",
+        "aliases": [
+          "wuqi",
+          "weapons"
+        ],
+        "kind": "utility"
+      },
+      {
+        "zh": "UI",
+        "en": "UI",
+        "pinyin": "",
+        "aliases": [
+          "ui",
+          "hud",
+          "interface"
+        ],
+        "kind": "utility"
+      },
+      {
+        "zh": "功能",
+        "en": "Utility",
+        "pinyin": "",
+        "aliases": [
+          "gongneng",
+          "util",
+          "tools"
+        ],
+        "kind": "utility"
+      },
+      {
+        "zh": "大世界",
+        "en": "OpenWorld",
+        "pinyin": "",
+        "aliases": [
+          "dashijie",
+          "world",
+          "environment"
+        ],
+        "kind": "utility"
+      },
+      {
+        "zh": "NPC",
+        "en": "NPC",
+        "pinyin": "",
+        "aliases": [
+          "npc"
+        ],
+        "kind": "utility"
+      },
+      {
+        "zh": "其他",
+        "en": "Misc",
+        "pinyin": "",
+        "aliases": [
+          "qita",
+          "other",
+          "others"
         ],
         "kind": "utility"
       }

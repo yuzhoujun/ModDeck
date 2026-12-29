@@ -426,6 +426,7 @@ export interface ImportParseResult {
   sessionId: string
   candidates: ImportCandidate[]
   errors: ImportParseError[]
+  coverPacks?: CoverPackPreviewResult[]
 }
 
 export interface ImportCommitItem {

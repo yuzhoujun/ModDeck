@@ -355,7 +355,8 @@ struct CoverPackManifest {
 
 struct ParsedCoverPackCandidate {
     game_id: String,
-    names: Vec<String>,
+    primary_names: Vec<String>,
+    alias_names: Vec<String>,
     skin: Option<String>,
     is_default_skin: bool,
     quality_score: i64,
@@ -459,18 +460,18 @@ fn collect_cover_pack_candidates(
                                 unmatched_count += 1;
                                 continue;
                             }
-                            let mut names = Vec::new();
+                            let mut primary_names = Vec::new();
                             if let Some(f) = item.folder {
-                                names.push(f);
+                                primary_names.push(f);
                             }
                             if let Some(z) = item.zh {
-                                names.push(z);
+                                primary_names.push(z);
                             }
                             if let Some(e) = item.en {
-                                names.push(e);
+                                primary_names.push(e);
                             }
-                            names.extend(item.aliases);
-                            if names.is_empty() {
+                            let alias_names = item.aliases;
+                            if primary_names.is_empty() && alias_names.is_empty() {
                                 unmatched_count += 1;
                                 continue;
                             }
@@ -480,7 +481,8 @@ fn collect_cover_pack_candidates(
                                 .unwrap_or_else(|| (max_sz / 1024).min(1000) as i64);
                             candidates.push(ParsedCoverPackCandidate {
                                 game_id: gid.clone(),
-                                names,
+                                primary_names,
+                                alias_names,
                                 skin: item.skin.filter(|s| {
                                     let tr = s.trim();
                                     !tr.is_empty() && !tr.eq_ignore_ascii_case("default")
@@ -523,7 +525,8 @@ fn collect_cover_pack_candidates(
             }
             candidates.push(ParsedCoverPackCandidate {
                 game_id: gid,
-                names: vec![stem],
+                primary_names: vec![stem],
+                alias_names: Vec::new(),
                 skin: None,
                 is_default_skin: true,
                 quality_score: (sz / 1024).min(1000) as i64,
@@ -544,6 +547,84 @@ fn image_mime_for_ext(path: &str) -> &'static str {
     } else {
         "image/png"
     }
+}
+
+/// Fast structural check for whether a `.zip` archive is a ModDeck Cover Pack.
+/// Matches either an explicit `"format": "moddeck-cover-pack"` marker or a valid
+/// schemaVersion 1/2 manifest with a non-empty `packName` and non-empty `games` map.
+pub fn is_moddeck_cover_pack_zip(zip_path: &Path) -> bool {
+    let ext = zip_path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase());
+    if ext.as_deref() != Some("zip") || !zip_path.is_file() {
+        return false;
+    }
+    let Ok(file) = fs::File::open(zip_path) else {
+        return false;
+    };
+    let Ok(mut archive) = zip::ZipArchive::new(file) else {
+        return false;
+    };
+    let mut manifest_idx: Option<usize> = None;
+    for i in 0..archive.len() {
+        let Ok(entry) = archive.by_index(i) else {
+            continue;
+        };
+        if entry.is_dir() {
+            continue;
+        }
+        let Some(safe_rel) = is_safe_zip_rel_path(entry.name()) else {
+            continue;
+        };
+        if safe_rel.eq_ignore_ascii_case("manifest.json") {
+            manifest_idx = Some(i);
+            break;
+        }
+    }
+    let Some(midx) = manifest_idx else {
+        return false;
+    };
+    let Ok(entry) = archive.by_index(midx) else {
+        return false;
+    };
+    if entry.size() == 0 || entry.size() > 8 * 1024 * 1024 {
+        return false;
+    }
+    let mut buf = Vec::new();
+    if entry.take(8 * 1024 * 1024 + 1).read_to_end(&mut buf).is_err() {
+        return false;
+    }
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&buf) else {
+        return false;
+    };
+    let Some(obj) = val.as_object() else {
+        return false;
+    };
+    if obj
+        .get("format")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().eq_ignore_ascii_case("moddeck-cover-pack"))
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    let schema_ok = obj
+        .get("schemaVersion")
+        .and_then(|v| v.as_u64())
+        .map(|v| v == 1 || v == 2)
+        .unwrap_or(false);
+    let has_pack_name = obj
+        .get("packName")
+        .and_then(|v| v.as_str())
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    let has_games = obj
+        .get("games")
+        .and_then(|v| v.as_object())
+        .map(|m| !m.is_empty())
+        .unwrap_or(false);
+    schema_ok && has_pack_name && has_games
 }
 
 /// Inspects a v1/v2 cover pack ZIP, skips unconfigured games, groups multi-skin candidates
@@ -577,8 +658,10 @@ pub fn preview_cover_pack_zip(
     let (pack_name, candidates, mut unmatched_count) =
         collect_cover_pack_candidates(&mut archive, settings, target_game_id);
 
-    let mut lookup_cache: HashMap<String, (HashMap<String, String>, HashMap<String, PathBuf>)> =
-        HashMap::new();
+    let mut lookup_cache: HashMap<
+        String,
+        (HashMap<String, String>, HashMap<String, PathBuf>, HashSet<String>),
+    > = HashMap::new();
     let mut skipped_unconfigured_set: HashSet<String> = HashSet::new();
     let mut grouped: HashMap<(String, String), Vec<ParsedCoverPackCandidate>> = HashMap::new();
 
@@ -587,14 +670,15 @@ pub fn preview_cover_pack_zip(
             skipped_unconfigured_set.insert(cand.game_id);
             continue;
         }
-        let (key_to_folder, _) = lookup_cache
+        let (key_to_folder, _, shared_ambiguous_keys) = lookup_cache
             .entry(cand.game_id.clone())
             .or_insert_with(|| build_game_folder_lookup(base_dir, settings, metadata, &cand.game_id));
-        let matched_folder = cand.names.iter().find_map(|n| {
-            let norm = crate::roster::normalize_match_text(n);
-            key_to_folder.get(&norm).cloned()
-        });
-        let Some(folder) = matched_folder else {
+        let Some(folder) = resolve_cover_pack_folder(
+            &cand.primary_names,
+            &cand.alias_names,
+            key_to_folder,
+            shared_ambiguous_keys,
+        ) else {
             unmatched_count += 1;
             continue;
         };
@@ -673,7 +757,7 @@ pub fn preview_cover_pack_zip(
 
         let folder_dir = lookup_cache
             .get(&gid)
-            .and_then(|(_, paths)| paths.get(&folder))
+            .and_then(|(_, paths, _)| paths.get(&folder))
             .map(PathBuf::as_path);
         let has_existing_cover =
             folder_already_has_cover(base_dir, metadata, &gid, &folder, folder_dir);
@@ -879,16 +963,59 @@ fn is_game_mods_configured(settings: &Settings, game_id: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn resolve_cover_pack_folder(
+    primary_names: &[String],
+    alias_names: &[String],
+    key_to_folder: &HashMap<String, String>,
+    shared_ambiguous_keys: &HashSet<String>,
+) -> Option<String> {
+    for n in primary_names {
+        let norm = crate::roster::normalize_match_text(n);
+        if norm.is_empty() {
+            continue;
+        }
+        if let Some(folder) = key_to_folder.get(&norm) {
+            return Some(folder.clone());
+        }
+    }
+    for n in alias_names {
+        let norm = crate::roster::normalize_match_text(n);
+        if norm.is_empty() || shared_ambiguous_keys.contains(&norm) {
+            continue;
+        }
+        if let Some(folder) = key_to_folder.get(&norm) {
+            return Some(folder.clone());
+        }
+    }
+    // Literal fallback: only allow an ambiguous neutral key if the local folder itself is literally named that key
+    for n in alias_names {
+        let norm = crate::roster::normalize_match_text(n);
+        if norm.is_empty() || !shared_ambiguous_keys.contains(&norm) {
+            continue;
+        }
+        if let Some(folder) = key_to_folder.get(&norm) {
+            let folder_stripped = crate::roster::normalize_match_text(
+                crate::ue_pak::strip_aurora_group_prefix(folder),
+            );
+            if folder_stripped == norm {
+                return Some(folder.clone());
+            }
+        }
+    }
+    None
+}
+
 fn build_game_folder_lookup(
     base_dir: &Path,
     settings: &Settings,
     metadata: &MetadataStore,
     game_id: &str,
-) -> (HashMap<String, String>, HashMap<String, PathBuf>) {
+) -> (HashMap<String, String>, HashMap<String, PathBuf>, HashSet<String>) {
     let mut key_to_folder: HashMap<String, String> = HashMap::new();
     let mut folder_paths: HashMap<String, PathBuf> = HashMap::new();
+    let mut shared_ambiguous_keys: HashSet<String> = HashSet::new();
     if !is_game_mods_configured(settings, game_id) {
-        return (key_to_folder, folder_paths);
+        return (key_to_folder, folder_paths, shared_ambiguous_keys);
     }
     let roster_cache = crate::roster::load_roster_cache(base_dir);
     let builtin = crate::roster::builtin_roster();
@@ -936,6 +1063,31 @@ fn build_game_folder_lookup(
         }
     }
 
+    // Identify neutral keys shared across >= 2 distinct roster entries (e.g. 侦探/Detective,
+    // 漂泊者/Rover, 旅行者/Traveler, 开拓者/Trailblazer, 管理员/Endministrator, 零/Zero)
+    // so alias expansion never merges opposite-gender protagonists onto one folder.
+    let mut key_owners: HashMap<String, HashSet<String>> = HashMap::new();
+    for re in &roster_entries {
+        let owner = crate::roster::normalize_match_text(&re.zh);
+        if owner.is_empty() {
+            continue;
+        }
+        for raw in [re.zh.as_str(), re.en.as_str(), re.pinyin.as_str()]
+            .into_iter()
+            .chain(re.aliases.iter().map(String::as_str))
+        {
+            let norm = crate::roster::normalize_match_text(raw);
+            if !norm.is_empty() {
+                key_owners.entry(norm).or_default().insert(owner.clone());
+            }
+        }
+    }
+    for (k, owners) in key_owners {
+        if owners.len() >= 2 {
+            shared_ambiguous_keys.insert(k);
+        }
+    }
+
     for folder in &folders {
         register_key(folder, folder);
         let stripped = crate::ue_pak::strip_aurora_group_prefix(folder);
@@ -949,7 +1101,10 @@ fn build_game_folder_lookup(
             }
             if let Some(aliases) = meta.aliases.as_ref() {
                 for a in aliases {
-                    register_key(a, folder);
+                    let norm = crate::roster::normalize_match_text(a);
+                    if !shared_ambiguous_keys.contains(&norm) {
+                        register_key(a, folder);
+                    }
                 }
             }
         }
@@ -959,18 +1114,22 @@ fn build_game_folder_lookup(
             for a in &re.aliases {
                 all_names.push(a.as_str());
             }
-            let matches_this = all_names
-                .iter()
-                .any(|n| !n.trim().is_empty() && crate::roster::normalize_match_text(n) == norm_folder);
+            let matches_this = all_names.iter().any(|n| {
+                let nn = crate::roster::normalize_match_text(n);
+                !nn.is_empty() && !shared_ambiguous_keys.contains(&nn) && nn == norm_folder
+            });
             if matches_this {
                 for n in all_names {
-                    register_key(n, folder);
+                    let nn = crate::roster::normalize_match_text(n);
+                    if !shared_ambiguous_keys.contains(&nn) {
+                        register_key(n, folder);
+                    }
                 }
             }
         }
     }
 
-    (key_to_folder, folder_paths)
+    (key_to_folder, folder_paths, shared_ambiguous_keys)
 }
 
 fn folder_already_has_cover(
@@ -1077,7 +1236,7 @@ pub fn import_cover_pack_zip(
         .map(|g| g.id)
         .collect();
 
-    let mut tasks: Vec<(String, Vec<String>, usize, &'static str)> = Vec::new();
+    let mut tasks: Vec<(String, Vec<String>, Vec<String>, usize, &'static str)> = Vec::new();
     let mut unmatched_count = 0usize;
 
     if let Some(midx) = manifest_idx {
@@ -1115,22 +1274,22 @@ pub fn import_cover_pack_zip(
                                 unmatched_count += 1;
                                 continue;
                             };
-                            let mut names = Vec::new();
+                            let mut primary_names = Vec::new();
                             if let Some(f) = item.folder {
-                                names.push(f);
+                                primary_names.push(f);
                             }
                             if let Some(z) = item.zh {
-                                names.push(z);
+                                primary_names.push(z);
                             }
                             if let Some(e) = item.en {
-                                names.push(e);
+                                primary_names.push(e);
                             }
-                            names.extend(item.aliases);
-                            if names.is_empty() {
+                            let alias_names = item.aliases;
+                            if primary_names.is_empty() && alias_names.is_empty() {
                                 unmatched_count += 1;
                                 continue;
                             }
-                            tasks.push((gid.clone(), names, zidx, ext));
+                            tasks.push((gid.clone(), primary_names, alias_names, zidx, ext));
                         }
                     }
                 }
@@ -1161,31 +1320,34 @@ pub fn import_cover_pack_zip(
                 unmatched_count += 1;
                 continue;
             }
-            tasks.push((gid, vec![stem], zidx, ext));
+            tasks.push((gid, vec![stem], Vec::new(), zidx, ext));
         }
     }
 
-    let mut lookup_cache: HashMap<String, (HashMap<String, String>, HashMap<String, PathBuf>)> =
-        HashMap::new();
+    let mut lookup_cache: HashMap<
+        String,
+        (HashMap<String, String>, HashMap<String, PathBuf>, HashSet<String>),
+    > = HashMap::new();
     let mut matched_count = 0usize;
     let mut skipped_count = 0usize;
     let mut affected_set: HashSet<String> = HashSet::new();
     let mut skipped_unconfigured_set: HashSet<String> = HashSet::new();
 
-    for (gid, names, zidx, ext) in tasks {
+    for (gid, primary_names, alias_names, zidx, ext) in tasks {
         if !is_game_mods_configured(settings, &gid) {
             skipped_unconfigured_set.insert(gid);
             skipped_count += 1;
             continue;
         }
-        let (key_to_folder, folder_paths) = lookup_cache
+        let (key_to_folder, folder_paths, shared_ambiguous_keys) = lookup_cache
             .entry(gid.clone())
             .or_insert_with(|| build_game_folder_lookup(base_dir, settings, metadata, &gid));
-        let matched_folder = names.iter().find_map(|n| {
-            let norm = crate::roster::normalize_match_text(n);
-            key_to_folder.get(&norm).cloned()
-        });
-        let Some(folder) = matched_folder else {
+        let Some(folder) = resolve_cover_pack_folder(
+            &primary_names,
+            &alias_names,
+            key_to_folder,
+            shared_ambiguous_keys,
+        ) else {
             unmatched_count += 1;
             continue;
         };
@@ -1595,6 +1757,72 @@ mod tests {
             .unwrap();
         assert_eq!(fs::read(cover_path(&base_dir, "endfield", &est_cf)).unwrap(), b"OLD_COVER");
 
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cover_pack_preview_does_not_merge_opposite_gender_protagonist_via_neutral_alias() {
+        use std::io::Write;
+        let root = std::env::temp_dir().join(format!(
+            "moddeck-cover-pack-gender-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let base_dir = root.join("app");
+        let sp_mods = root.join("sp_mods");
+        fs::create_dir_all(sp_mods.join("AU GRP - 穆宁")).unwrap();
+
+        let mut settings = crate::settings::default_settings();
+        settings.games.insert(
+            "silver-palace".to_string(),
+            crate::models::GameSettings {
+                mods_path: sp_mods.to_string_lossy().to_string(),
+                engine: Some(crate::models::ENGINE_UE_PAK.to_string()),
+                ..Default::default()
+            },
+        );
+        let zip_path = root.join("sp_pack.zip");
+        {
+            let file = fs::File::create(&zip_path).unwrap();
+            let mut z = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("manifest.json", opts).unwrap();
+            z.write_all(
+                r#"{
+                    "format": "moddeck-cover-pack",
+                    "schemaVersion": 2,
+                    "packName": "SP Pack",
+                    "tiers": ["hd"],
+                    "games": {
+                        "silver-palace": [
+                            { "zh": "雾宁", "en": "Munin", "skin": "default", "aliases": ["穆宁", "侦探", "Detective"], "files": { "hd": "silver-palace/hd/m1.png" } },
+                            { "zh": "雾宁", "en": "Munin", "skin": "card", "aliases": ["穆宁", "侦探", "Detective"], "files": { "hd": "silver-palace/hd/m2.png" } },
+                            { "zh": "海基", "en": "Hugin", "skin": "default", "aliases": ["侦探", "Detective"], "files": { "hd": "silver-palace/hd/h1.png" } },
+                            { "zh": "海基", "en": "Hugin", "skin": "card", "aliases": ["侦探", "Detective"], "files": { "hd": "silver-palace/hd/h2.png" } }
+                        ]
+                    }
+                }"#
+                .as_bytes(),
+            )
+            .unwrap();
+            for p in [
+                "silver-palace/hd/m1.png",
+                "silver-palace/hd/m2.png",
+                "silver-palace/hd/h1.png",
+                "silver-palace/hd/h2.png",
+            ] {
+                z.start_file(p, opts).unwrap();
+                z.write_all(b"PNG").unwrap();
+            }
+            z.finish().unwrap();
+        }
+        let meta = MetadataStore::default();
+        let preview = preview_cover_pack_zip(&base_dir, &zip_path, &settings, &meta, None);
+        assert!(preview.ok);
+        assert_eq!(preview.items.len(), 1);
+        assert_eq!(preview.items[0].folder, "AU GRP - 穆宁");
+        assert_eq!(preview.items[0].skin_count, 2, "海基 must NOT merge into 穆宁 via shared alias 侦探/Detective");
+        assert_eq!(preview.unmatched_count, 2, "海基 skins should remain unmatched when no 海基 folder exists");
         let _ = fs::remove_dir_all(&root);
     }
 }

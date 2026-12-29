@@ -580,21 +580,21 @@ fn protagonist_pair_for_game(game_id: &str) -> Option<ProtagonistPair> {
             neutral: &["侦探", "Detective"],
         }),
         "wuthering-waves" => Some(ProtagonistPair {
-            female_zh: "女主",
-            female_en: "RoverF",
-            female_explicit: &["女主", "女漂泊者", "RoverF", "RoverFemale", "FemaleRover", "FRover"],
-            male_zh: "男主",
-            male_en: "Rover",
-            male_explicit: &["男主", "男漂泊者", "RoverM", "RoverMale", "MaleRover", "MRover"],
+            female_zh: "女漂泊者",
+            female_en: "RoverFemale",
+            female_explicit: &["女主", "女漂泊者", "女漂", "RoverF", "RoverFemale", "FemaleRover", "FRover"],
+            male_zh: "男漂泊者",
+            male_en: "RoverMale",
+            male_explicit: &["男主", "男漂泊者", "男漂", "RoverM", "RoverMale", "MaleRover", "MRover"],
             neutral: &["漂泊者", "Rover", "piaobozhe"],
         }),
         "honkai-star-rail" => Some(ProtagonistPair {
-            female_zh: "女主",
+            female_zh: "星",
             female_en: "Stelle",
-            female_explicit: &["女主", "星", "Stelle", "TrailblazerF", "TrailblazerFemale", "女开拓者"],
-            male_zh: "男主",
+            female_explicit: &["女主", "星", "女开", "Stelle", "TrailblazerF", "TrailblazerFemale", "女开拓者"],
+            male_zh: "穹",
             male_en: "Caelus",
-            male_explicit: &["男主", "穹", "Caelus", "TrailblazerM", "TrailblazerMale", "男开拓者"],
+            male_explicit: &["男主", "穹", "男开", "Caelus", "TrailblazerM", "TrailblazerMale", "男开拓者"],
             neutral: &["开拓者", "Trailblazer"],
         }),
         "endfield" => Some(ProtagonistPair {
@@ -607,30 +607,30 @@ fn protagonist_pair_for_game(game_id: &str) -> Option<ProtagonistPair> {
             neutral: &["管理员", "Endministrator", "Endmin"],
         }),
         "genshin-impact" => Some(ProtagonistPair {
-            female_zh: "女主",
+            female_zh: "荧",
             female_en: "Lumine",
-            female_explicit: &["女主", "荧", "Lumine", "TravelerF", "TravelerFemale", "PlayerGirl", "女旅行者"],
-            male_zh: "男主",
+            female_explicit: &["女主", "荧", "女旅", "Lumine", "TravelerF", "TravelerFemale", "PlayerGirl", "女旅行者"],
+            male_zh: "空",
             male_en: "Aether",
-            male_explicit: &["男主", "空", "Aether", "TravelerM", "TravelerMale", "PlayerBoy", "男旅行者"],
+            male_explicit: &["男主", "空", "男旅", "Aether", "TravelerM", "TravelerMale", "PlayerBoy", "男旅行者"],
             neutral: &["旅行者", "Traveler"],
         }),
         "neverness-to-everness" => Some(ProtagonistPair {
             female_zh: "女主",
-            female_en: "Zero (Female)",
+            female_en: "ZeroFemale",
             female_explicit: &["女主", "ZeroFemale", "zero-female", "Zero (Female)", "女零"],
             male_zh: "男主",
-            male_en: "Zero (Male)",
+            male_en: "ZeroMale",
             male_explicit: &["男主", "ZeroMale", "zero-male", "Zero (Male)", "男零"],
-            neutral: &["Zero"],
+            neutral: &["零", "Zero"],
         }),
         "zzz" => Some(ProtagonistPair {
-            female_zh: "女主",
+            female_zh: "铃",
             female_en: "Belle",
-            female_explicit: &["女主", "铃", "玲", "Belle"],
-            male_zh: "男主",
+            female_explicit: &["女主", "铃", "玲", "绳匠女", "Belle", "ProxyFemale"],
+            male_zh: "哲",
             male_en: "Wise",
-            male_explicit: &["男主", "哲", "Wise"],
+            male_explicit: &["男主", "哲", "绳匠男", "Wise", "ProxyMale"],
             neutral: &["绳匠", "Proxy"],
         }),
         _ => None,
@@ -1054,7 +1054,8 @@ mod tests {
         assert_eq!(r3b.folder, "AU GRP - 穆宁");
         assert!(r3b.protagonist_gender_ambiguous);
 
-        // 4) Wuthering Waves: neutral "Rover" defaults to female (女主), RoverMale picks male without warning
+        // 4) Wuthering Waves: neutral "Rover" defaults to female (女漂泊者), RoverMale picks male without warning;
+        //    legacy existing folders (男主/女主) still match cleanly.
         let ww_chars = vec![mk("男主", 0), mk("女主", 0)];
         let r4 = score_character_for_mod("wuthering-waves", None, &ww_chars, &["Rover_Skin"], false);
         assert_eq!(r4.folder, "女主");
@@ -1062,10 +1063,19 @@ mod tests {
         let r5 = score_character_for_mod("wuthering-waves", None, &ww_chars, &["RoverMale_Skin"], false);
         assert_eq!(r5.folder, "男主");
         assert!(!r5.protagonist_gender_ambiguous);
+        let r5b = score_character_for_mod("wuthering-waves", None, &[], &["Rover_Skin"], false);
+        assert_eq!(r5b.folder, "女漂泊者");
+        assert!(r5b.protagonist_gender_ambiguous);
+        let r5c = score_character_for_mod("wuthering-waves", None, &[], &["男漂_Skin"], false);
+        assert_eq!(r5c.folder, "男漂泊者");
+        assert!(!r5c.protagonist_gender_ambiguous);
 
-        // 5) Genshin Impact (not in roster.json): neutral "Traveler" defaults to Lumine/女主 and flags ambiguous
+        // 5) Genshin Impact: neutral "Traveler" defaults to Lumine / 荧 and flags ambiguous
         let r6 = score_character_for_mod("genshin-impact", None, &[], &["Traveler_Dress"], true);
         assert_eq!(r6.folder, "Lumine");
         assert!(r6.protagonist_gender_ambiguous);
+        let r6b = score_character_for_mod("genshin-impact", None, &[], &["Traveler_Dress"], false);
+        assert_eq!(r6b.folder, "荧");
+        assert!(r6b.protagonist_gender_ambiguous);
     }
 }

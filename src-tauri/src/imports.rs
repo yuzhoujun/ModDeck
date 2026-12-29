@@ -1246,12 +1246,56 @@ pub fn stage_dropped_file(base_dir: &Path, file_name: &str, bytes: &[u8]) -> Res
     Ok(dest)
 }
 
+/// Streams a single chunk of a dropped archive/file into `tmp/drop-<session>/<file_name>`.
+/// When `append` is false the file is created/truncated; when true bytes are appended.
+pub fn stage_dropped_file_chunk(
+    base_dir: &Path,
+    session_id: &str,
+    file_name: &str,
+    append: bool,
+    bytes: &[u8],
+) -> Result<PathBuf, String> {
+    let clean_session: String = session_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    if clean_session.is_empty() {
+        return Err("Invalid drop session".to_string());
+    }
+    let clean_name = sanitize_segment(file_name, "dropped.zip");
+    let dir = base_dir.join("tmp").join(format!("drop-{clean_session}"));
+    fs::create_dir_all(&dir).map_err(|e| format!("Failed to create drop temp dir: {e}"))?;
+    let dest = dir.join(clean_name);
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(append)
+        .truncate(!append)
+        .open(&dest)
+        .map_err(|e| format!("Failed to open staged drop file: {e}"))?;
+    file.write_all(bytes)
+        .map_err(|e| format!("Failed to write staged drop chunk: {e}"))?;
+    Ok(dest)
+}
+
 /// Stages one file belonging to a dragged folder into `tmp/drop-<session>/<rel_path>`,
 /// returning the staged root folder path so `importParse` / `cleanup_staged_drops` can manage it.
+#[cfg(test)]
 pub fn stage_dropped_folder_file(
     base_dir: &Path,
     session_id: &str,
     rel_path: &str,
+    bytes: &[u8],
+) -> Result<PathBuf, String> {
+    stage_dropped_folder_file_chunk(base_dir, session_id, rel_path, false, bytes)
+}
+
+/// Streams one chunk of a file inside a dragged folder into `tmp/drop-<session>/<rel_path>`.
+pub fn stage_dropped_folder_file_chunk(
+    base_dir: &Path,
+    session_id: &str,
+    rel_path: &str,
+    append: bool,
     bytes: &[u8],
 ) -> Result<PathBuf, String> {
     let clean_session: String = session_id
@@ -1280,7 +1324,15 @@ pub fn stage_dropped_folder_file(
         fs::create_dir_all(parent)
             .map_err(|e| format!("Failed to create drop folder dir: {e}"))?;
     }
-    fs::write(&dest, bytes).map_err(|e| format!("Failed to stage dropped folder file: {e}"))?;
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .write(true)
+        .append(append)
+        .truncate(!append)
+        .open(&dest)
+        .map_err(|e| format!("Failed to open staged drop folder file: {e}"))?;
+    file.write_all(bytes)
+        .map_err(|e| format!("Failed to write staged drop folder chunk: {e}"))?;
     Ok(root_folder_dir)
 }
 
@@ -1376,8 +1428,10 @@ pub fn parse_import_sources_detached(
 
     let mut candidates = Vec::new();
     let mut errors = Vec::new();
+    let mut cover_packs = Vec::new();
     let mut active_candidates = Vec::new();
     let mut cleanup_drop_dirs: Vec<PathBuf> = Vec::new();
+    let mut cover_pack_drop_dirs: Vec<PathBuf> = Vec::new();
     let mut has_password_retry = false;
 
     for (idx, source_str) in raw_paths.iter().enumerate() {
@@ -1396,6 +1450,35 @@ pub fn parse_import_sources_detached(
                 code: None,
                 message: "Path does not exist".to_string(),
             });
+            continue;
+        }
+
+        if crate::metadata::is_moddeck_cover_pack_zip(source_path) {
+            let preview = crate::metadata::preview_cover_pack_zip(
+                base_dir,
+                source_path,
+                settings,
+                metadata,
+                Some(&game.id),
+            );
+            if preview.ok {
+                if let Some(d) = staged_drop {
+                    cover_pack_drop_dirs.push(d);
+                }
+                cover_packs.push(preview);
+            } else {
+                if let Some(d) = staged_drop {
+                    cleanup_drop_dirs.push(d);
+                }
+                errors.push(ImportParseError {
+                    source: source_name,
+                    source_path: Some(source_str.clone()),
+                    code: None,
+                    message: preview
+                        .error
+                        .unwrap_or_else(|| "Failed to parse cover pack".to_string()),
+                });
+            }
             continue;
         }
 
@@ -1628,7 +1711,7 @@ pub fn parse_import_sources_detached(
         }
     }
 
-    let session_pair = if active_candidates.is_empty() {
+    let session_pair = if active_candidates.is_empty() && cover_pack_drop_dirs.is_empty() {
         let _ = fs::remove_dir_all(&temp_root);
         if !has_password_retry {
             for d in cleanup_drop_dirs {
@@ -1647,12 +1730,14 @@ pub fn parse_import_sources_detached(
             },
         ))
     } else {
+        let mut drop_dirs = cleanup_drop_dirs;
+        drop_dirs.extend(cover_pack_drop_dirs);
         Some((
             session_id.clone(),
             ActiveImportSession {
                 temp_root,
                 candidates: active_candidates,
-                drop_dirs: cleanup_drop_dirs,
+                drop_dirs,
             },
         ))
     };
@@ -1662,6 +1747,7 @@ pub fn parse_import_sources_detached(
             session_id,
             candidates,
             errors,
+            cover_packs,
         },
         session_pair,
     ))
@@ -2863,6 +2949,148 @@ mod tests {
         assert!(ef_mods.join("伊冯").join("Yvonne_Skin").join("mod.ini").is_file());
         assert!(res.affected_games.contains(&"silver-palace".to_string()));
         assert!(res.affected_games.contains(&"endfield".to_string()));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn parse_import_paths_recognizes_moddeck_cover_pack_alongside_mods() {
+        let root = std::env::temp_dir().join(format!(
+            "moddeck-import-cover-pack-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let base_dir = root.join("app");
+        let ef_mods = root.join("ef_mods");
+        fs::create_dir_all(ef_mods.join("伊冯")).unwrap();
+
+        let incoming_ef = root.join("Yvonne_Skin");
+        fs::create_dir_all(&incoming_ef).unwrap();
+        fs::write(incoming_ef.join("mod.ini"), b"[Constants]\n").unwrap();
+
+        let pack_zip = root.join("ModDeck-AvatarPack-endfield.zip");
+        {
+            let file = fs::File::create(&pack_zip).unwrap();
+            let mut z = zip::ZipWriter::new(file);
+            let opts = zip::write::SimpleFileOptions::default();
+            z.start_file("manifest.json", opts).unwrap();
+            z.write_all(
+                r#"{
+                    "format": "moddeck-cover-pack",
+                    "schemaVersion": 2,
+                    "packName": "Endfield Pack",
+                    "tiers": ["hd", "smooth"],
+                    "games": {
+                        "endfield": [
+                            {
+                                "zh": "伊冯",
+                                "en": "Yvonne",
+                                "files": {
+                                    "hd": "endfield/hd/yvonne.png",
+                                    "smooth": "endfield/smooth/yvonne.webp"
+                                }
+                            }
+                        ]
+                    }
+                }"#
+                .as_bytes(),
+            )
+            .unwrap();
+            z.start_file("endfield/hd/yvonne.png", opts).unwrap();
+            z.write_all(b"PNG_HD").unwrap();
+            z.start_file("endfield/smooth/yvonne.webp", opts).unwrap();
+            z.write_all(b"WEBP_SM").unwrap();
+            z.finish().unwrap();
+        }
+
+        let mut settings = crate::settings::default_settings();
+        settings.games.insert(
+            "endfield".to_string(),
+            crate::models::GameSettings {
+                mods_path: ef_mods.to_string_lossy().to_string(),
+                engine: Some(ENGINE_XXMI.to_string()),
+                ..Default::default()
+            },
+        );
+        let settings = crate::settings::normalize_settings(settings);
+        let metadata = MetadataStore::default();
+        let mut sessions = ImportSessionManager::default();
+
+        let parsed = parse_import_sources(
+            &base_dir,
+            &settings,
+            &metadata,
+            &mut sessions,
+            &ImportParseRequest {
+                game_id: "endfield".to_string(),
+                paths: vec![
+                    pack_zip.to_string_lossy().to_string(),
+                    incoming_ef.to_string_lossy().to_string(),
+                ],
+                target_character: None,
+                passwords: HashMap::new(),
+            },
+        )
+        .unwrap();
+
+        assert_eq!(parsed.errors.len(), 0);
+        assert_eq!(parsed.candidates.len(), 1);
+        assert_eq!(parsed.candidates[0].suggested_character, "伊冯");
+        assert_eq!(parsed.cover_packs.len(), 1);
+        assert_eq!(parsed.cover_packs[0].pack_name.as_deref(), Some("Endfield Pack"));
+        assert_eq!(parsed.cover_packs[0].items.len(), 1);
+        assert_eq!(parsed.cover_packs[0].items[0].folder, "伊冯");
+
+        // Cover-pack-only staged drop must remain alive in the session until discard/commit
+        let drop_dir = base_dir.join("tmp").join("drop-cover-test");
+        fs::create_dir_all(&drop_dir).unwrap();
+        let staged_zip = drop_dir.join("pack.zip");
+        fs::copy(&pack_zip, &staged_zip).unwrap();
+        let parsed_only = parse_import_sources(
+            &base_dir,
+            &settings,
+            &metadata,
+            &mut sessions,
+            &ImportParseRequest {
+                game_id: "endfield".to_string(),
+                paths: vec![staged_zip.to_string_lossy().to_string()],
+                target_character: None,
+                passwords: HashMap::new(),
+            },
+        )
+        .unwrap();
+        assert_eq!(parsed_only.candidates.len(), 0);
+        assert_eq!(parsed_only.cover_packs.len(), 1);
+        assert!(staged_zip.is_file(), "staged cover pack zip must survive parse until commit/discard");
+        sessions.discard(&parsed_only.session_id);
+        assert!(!drop_dir.exists(), "discard must clean staged cover pack drop dir");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn stage_dropped_file_chunk_appends_and_cleans_up() {
+        let root = std::env::temp_dir().join(format!(
+            "moddeck-stage-chunk-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        let p1 = stage_dropped_file_chunk(&root, "sess-1", "bigpack.zip", false, b"HELLO_").unwrap();
+        let p2 = stage_dropped_file_chunk(&root, "sess-1", "bigpack.zip", true, b"WORLD_123").unwrap();
+        assert_eq!(p1, p2);
+        assert_eq!(fs::read(&p1).unwrap(), b"HELLO_WORLD_123");
+
+        // Overwrite with append=false resets contents
+        let p3 = stage_dropped_file_chunk(&root, "sess-1", "bigpack.zip", false, b"NEW").unwrap();
+        assert_eq!(fs::read(&p3).unwrap(), b"NEW");
+
+        // Folder chunk append works too
+        let fp = stage_dropped_folder_file_chunk(&root, "sess-f", "MyMod/data.pak", false, b"AA").unwrap();
+        stage_dropped_folder_file_chunk(&root, "sess-f", "MyMod/data.pak", true, b"BB").unwrap();
+        assert_eq!(fs::read(fp.join("data.pak")).unwrap(), b"AABB");
+
+        cleanup_staged_drops(&root, &[p1.to_string_lossy().to_string()]);
+        assert!(!p1.parent().unwrap().exists());
 
         let _ = fs::remove_dir_all(&root);
     }
