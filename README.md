@@ -84,7 +84,7 @@ ModDeck manages game `Mods` / `AuroraMods` directories directly on disk: `DISABL
 
 ### 7. Async Performance & Offline-First Updater
 
-- **Non-Blocking Async Architecture (`v4.0.0-alpha.5`)**: Heavy disk commands (`bootstrap`, `scan_game`, `get_mods`, `get_mod_details_cmd`, `toggle_mod_cmd`, `audit_game_conflicts`, `clear_shader_cache`) run asynchronously on `spawn_blocking` threads, paired with debounced signature-gated conflict audits, self-mutation event suppression, single-pass `.utoc` parsing, and 30s `ShaderCache` caching.
+- **Non-Blocking Async Architecture (`v4.0.0`)**: Heavy disk commands (`bootstrap`, `scan_game`, `get_mods`, `get_mod_details_cmd`, `toggle_mod_cmd`, `audit_game_conflicts`, `clear_shader_cache`) run asynchronously on `spawn_blocking` threads, paired with debounced signature-gated conflict audits, self-mutation event suppression, single-pass `.utoc` parsing, and 30s `ShaderCache` caching.
 - **Offline-First Updater**: Disabled by default. Supports GitHub Releases / Atom / CDN mirrors, opt-in **Receive pre-release updates**, and target-aware **Reinstall Latest / Stable / Pre-release** actions.
 
 ---

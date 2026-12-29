@@ -84,7 +84,7 @@ ModDeck 专职在磁盘与配置层面管理 `Mods` / `AuroraMods` 目录：`DIS
 
 ### 7. 全链路异步流畅度与离线优先升级
 
-- **异步不卡顿（`v4.0.0-alpha.5`）**：`bootstrap`、`scan_game`、`get_mods`、`get_mod_details_cmd`、`toggle_mod_cmd`、`audit_game_conflicts`、`clear_shader_cache` 全面异步化至 `spawn_blocking` 线程池，配合本地变更抑制双重刷新风暴、350ms 防抖与状态签名门控审计、单次 `.utoc` 复用解析与 30s `ShaderCache` 缓存。
+- **异步不卡顿（`v4.0.0`）**：`bootstrap`、`scan_game`、`get_mods`、`get_mod_details_cmd`、`toggle_mod_cmd`、`audit_game_conflicts`、`clear_shader_cache` 全面异步化至 `spawn_blocking` 线程池，配合本地变更抑制双重刷新风暴、350ms 防抖与状态签名门控审计、单次 `.utoc` 复用解析与 30s `ShaderCache` 缓存。
 - **离线优先升级（设置 -> 关于）**：默认关闭自动检查；支持 GitHub Releases / Atom / 代理镜像、`接收预发布测试版本` 开关，以及按目标版本区分的 `重装当前最新版 / 重装最新正式版 / 重装最新预发布版`。
 
 ---

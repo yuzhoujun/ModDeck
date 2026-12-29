@@ -6,27 +6,18 @@
 
 ## [Unreleased]
 
-## [4.0.0-beta.2] - 2026-12-28
-
-### 新增（Added）
-
-- **主窗口拖拽自动识别 ModDeck 头像包**：直接将带 `"format": "moddeck-cover-pack"`（或含 `packName` 与非空 `games` 的有效 v1/v2 `manifest.json`）的头像包 `.zip` 拖入主窗口（支持单独拖入或与 Mod 同批混拖）时，不再误解压为 Mod，而是单行置顶显示在导入工作台顶部；默认按非覆盖、仅已配置游戏直接导入，也可点击「自定义导入」进入交互面板调整档位与勾选范围。
-
-### 变更（Changed）
-
-- **头像包入口迁移至「导入与扫描」**：将设置页中的「角色头像包（Cover Pack）」卡片从 **存储与备份** 移至 **导入与扫描** 分页底部，与导入规则保持一致。
-
-## [4.0.0-beta.1] - 2026-12-27
+## [4.0.0] - 2026-12-29
 
 ### 新增（Added）
 
 - **多引擎架构（`schemaVersion: 4`）**：引入 `ModEngine`（`xxmi` / `ue-pak`）抽象与分引擎 `engineProfiles`（支持从 v3 无损迁移），内置游戏目录扩展至 **8 款**（`EFMI`、双引擎 `WWMI`、`ZZMI`、`SRMI`、`GIMI`、`HIMI`、`白银之城`、纯 UE Pak `异环`），自定义通用游戏同步支持双引擎切换。
 - **UE4/UE5 Pak 与 Aurora 互通（`ue_pak.rs`）**：仅切换 `.pak` ↔ `.pak.disabled`（不动 `.ucas`/`.utoc`），兼容一级平铺（虚拟 `_uncategorized` 与一键「按角色智能归类」）及 Aurora 分组前缀 `AU GRP - `，支持一键「统一目录语言」、`mod.json` 元信息与随包文档预览，以及三档启动对齐（`Aurora --quick-start` 前自动原子同步 `selected_game`）。
-- **智能多游戏导入工作台**：识别 `xxmi` / `ue-pak` / `asi`（拦截指引）/ `unknown` 载荷，支持同批混合导入逐项独立切换目标游戏与角色、自动剥离 `MOD\` / `AuroraMods\` 套娃层并保留上层说明与元信息，校验 IoStore 三件套完整性。
+- **智能多游戏导入工作台与分片流式拖入**：识别 `xxmi` / `ue-pak` / `asi`（拦截指引）/ `unknown` 载荷，支持同批混合导入逐项独立切换目标游戏与角色、自动剥离 `MOD\` / `AuroraMods\` 套娃层并保留上层说明与元信息、校验 IoStore 三件套完整性，并将拖入文件改为 **8 MiB 分片流式传输（上限 4 GiB）**，彻底解决大体积压缩包导致的 WebView2 OOM 白屏崩溃。
 - **离线零注入 UE5 蓝图热键提取与 SPF `mod.ini` 解析**：纯 Rust 只读解析未加密 `.utoc`/`.ucas` Zen Package `FNameMap` 提取蓝图按键，并优先解析声明式 SPF `mod.ini`，同步接入 `ModDetailsPanel` 与恢复的 UE Pak `overlay-detail` 副窗口。
 - **Aurora 快捷悬浮窗热键**：为 Aurora 游戏接入 `F9 显隐` 与 `F10 重载`，同步「仅显示已配置游戏」筛选。
 - **UE5 `.utoc` 资产重叠与插件功能重叠审计**：第一层结构检查 + 第二层经典 `.pak` 及已启用 `.utoc` `.uasset`/`.umap` 路径重叠（忽略禁用态 `.pak.disabled`）+ **`SPF.asi`/`spf.ini` 与 Aurora 精确重叠检测** + 通用功能桶重叠启发式检测 + UE 热键冲突审计（功能目录 `utility` 撞键升级为 `warning` + 蓝色键盘）。
-- **角色头像包（`.zip`）导入（`import_cover_pack`）**：在「设置 -> 存储与备份」新增一键导入头像包，按内置/缓存中英别名与 `AU GRP - ` 剥离自动匹配本地角色目录，不修改游戏目录。
+- **角色头像包（`.zip`）导入与主窗口拖拽识别**：入口置于 **设置 -> 导入与扫描**，支持直接拖入带 `"format": "moddeck-cover-pack"`（或含 `packName` 与非空 `games` 的有效 v1/v2 `manifest.json`）的头像包（独立或与 Mod 混拖）。单行置顶显示在导入工作台顶部，默认按非覆盖、仅已配置游戏直接导入；点击「自定义导入」进入交互面板，支持 `原画 / 高清 / 流畅` 三档画质、多皮肤自动择优、分游戏可折叠吸顶卡片与独立快捷勾选（兼容 `AU GRP - ` 前缀，不修改游戏目录）。
+- **8 游戏男女主角名录补全与中性别名防碰撞**：补齐全部 8 款内置游戏独立男女主角条目（`空`/`荧`、`穹`/`星`、`哲`/`铃`、`海基`/`雾宁`、`男漂泊者`/`女漂泊者`、`男主`/`女主`、`寻梦者`），并在头像包匹配时排除多角色共享的中性别名（如 `侦探` / `漂泊者` / `旅行者` / `开拓者` / `管理员` / `零`），防止跨性别误合并。
 - **自定义右键菜单与同引擎移动**：禁用 WebView2 默认右键菜单，新增单 Mod 自定义右键菜单与同引擎跨分类 / 跨游戏移动（`move_mod`）。
 - **零侵入 2× 自动截图流水线**：新增 `scripts/screenshots/`（IPC 模拟沙箱 + 本机无头 Edge 2× Retina），一条命令 `npm run docs:screenshots` 生成中英双语高清 WebP 截图，不改动业务代码与安装包体积。
 - **设置页重构**：升级为 6 栏左侧垂直导航、拆分为「游戏加载器 / 可折叠预设游戏 / 可折叠其他游戏」独立圆角卡片，并支持双引擎环境卡片并行展示。
@@ -34,7 +25,11 @@
 ### 变更（Changed）
 
 - **双引擎冲突视觉语言统一**：UE 冲突作用域统一为 `"intra"` / `"cross"` / `"env"`，补齐 UE 角色详情页横幅与语义标签，XXMI 角色横幅同步「冲突审计」按钮，区分黄/蓝键盘悬停提示与 UE 折叠区标题，并将更新区重装按钮细分为最新版 / 最新正式版 / 最新预发布版。
-- **全链路性能与流畅度优化（`alpha.5`）**：重盘 I/O Tauri 命令（`bootstrap` / `scan_game` / `get_mods` / `get_mod_details_cmd` / `toggle_mod_cmd` / `scan_character_hash_conflicts` / `audit_game_conflicts` / `clear_shader_cache`）全面异步化至 `spawn_blocking`，消除本地切换双重刷新风暴，增加 350ms 防抖与状态签名门控审计、`ShaderCache` 30s TTL 缓存、单次 `.utoc` 复用解析与隐藏态 `OverlayApp` 懒刷新。
+- **全链路性能与流畅度优化**：重盘 I/O Tauri 命令（`bootstrap` / `scan_game` / `get_mods` / `get_mod_details_cmd` / `toggle_mod_cmd` / `scan_character_hash_conflicts` / `audit_game_conflicts` / `clear_shader_cache`）全面异步化至 `spawn_blocking`，消除本地切换双重刷新风暴，增加 350ms 防抖与状态签名门控审计、`ShaderCache` 30s TTL 缓存、单次 `.utoc` 复用解析与隐藏态 `OverlayApp` 懒刷新。
+
+### 修复（Fixed）
+
+- **修复头像包导入面板无法滚动**：为 `.cover-pack-group` 补充 `flex-shrink: 0` 并移除 `overflow: hidden`，修复 Flexbox 压缩裁切导致滚轮失效的问题，并新增不透明吸顶分组标题栏。
 
 ### 移除（Removed）
 
